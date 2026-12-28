@@ -2,28 +2,126 @@
 
 **A native, agent-first GUI framework.**
 
-Brow is the planned graphics, layout, animation and semantic UI framework
-for humans and automated agents. A shared typed state model will drive both
-the visual interface and the machine-readable action interface.
+Brow makes application state and named actions the shared contract between
+humans and automated agents. A graphical renderer is one projection of the
+same state; an LLM does not have to infer intent from pixels.
 
-## Planned architecture
+**v0.1.0 — first experimental implementation.** No Qt, GTK, Electron,
+JavaScript or web frontend. C++20 core; SDL3 for native windows, input and
+hardware-accelerated rendering where supported; FreeType and Fontconfig
+for cached text glyphs; JsonCpp for the wire protocol.
 
-- Native C++ core with a versioned state and action kernel.
-- Custom GPU-rendered widgets, layout and frame-synchronized animation.
-- Stable semantic component IDs, typed actions, revision-based state diffs.
-- Human-controlled permissions and confirmation boundaries for agent calls.
-- Wrob is the intended first application.
+## Implemented
 
-Brow is an early research project; the runtime and renderer are not yet
-implemented.
+- Typed, sealed state and action registry with stable component IDs.
+- Monotonic revisions, compact diffs, role-specific snapshots and bounded history.
+- Typed parameters, disabled reasons, provenance labels and action allowlists.
+- Atomic batches, optimistic revision checks and non-mutating previews.
+- Structured JSON-lines protocol through stdin/stdout, and opt-in Unix socket
+  integration with the visual demo.
+- Custom native drawing API, rounded geometry, flexible layout, glyph cache,
+  frame-independent easing and reduced-motion controls. No constant repaint
+  when idle.
+- **Brow Studio:** a real native window demonstrating shared state. Edit the
+  workspace name, adjust animation intensity, toggle reduced motion or run a
+  sample action. The semantic inspector reflects the committed revision.
+
+## Build (CachyOS / Arch Linux)
+
+```sh
+sudo pacman -S --needed base-devel cmake ninja pkgconf jsoncpp sdl3 freetype2 fontconfig ttf-dejavu python
+git clone https://github.com/1devhq/Brow.git
+cd Brow
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/brow-studio
+```
+
+Without a display, render a software snapshot:
+
+```sh
+./build/brow-studio --screenshot build/studio.bmp
+```
+
+Build only the semantic kernel / headless agent:
+
+```sh
+cmake -S . -B build-core -G Ninja -DBROW_BUILD_GUI=OFF
+cmake --build build-core
+./build-core/brow-agent
+```
+
+## Agent workflow
+
+Send newline-delimited JSON to `brow-agent`:
+
+```json
+{"op":"snapshot"}
+{"op":"invoke","expected_rev":0,"call":{"action":"workspace.rename","params":{"name":"Agent workspace"}}}
+{"op":"diff","since_rev":0}
+```
+
+The response contains the changed semantic nodes and resulting revision.
+No screen coordinates, simulated keystrokes or computer vision are needed.
+
+To attach an agent to **the actual visual demo**, use a private directory
+in the current user's runtime directory:
+
+```sh
+mkdir -p -m 700 "$XDG_RUNTIME_DIR/brow-demo"
+./build/brow-studio --agent-socket "$XDG_RUNTIME_DIR/brow-demo/studio.sock"
+```
+
+From a separate terminal:
+
+```sh
+python examples/agent_client.py "$XDG_RUNTIME_DIR/brow-demo/studio.sock" --rename "Agent workspace" --run
+```
+
+The visible state changes when the same action commits. Use **Pause agent**
+in Studio to deny further agent requests. The socket is optional, intended
+only for locally trusted processes under your account, and has no network
+listener. See [protocol and security details](docs/PROTOCOL.md).
+
+## Architecture
+
+```text
+              Brow application
+                    |
+       versioned state + action kernel
+           /                     \
+     native renderer        semantic projection
+     layout / motion        JSONL / local socket
+           |                     |
+         human                 agent
+```
+
+The reusable headers in `include/brow/` expose the core, protocol, layout,
+canvas and animation primitives. Studio is an example application, not
+a general-purpose widget catalog. The projection and action schema are
+currently static after registration; richer component trees, OS accessibility,
+text shaping, virtualized tables, approval UI, secret inputs and renderer
+backends are future work. Vulkan/OpenGL can be used via SDL's selected
+renderer; there is no custom Vulkan renderer yet.
+
+Brow will eventually power [Wrob](https://github.com/1devhq/Wrob). The
+browser integration has not started. Native GUI rendering is custom,
+but the windowing, font rasterization, and JSON dependencies are not
+being reinvented.
+
+## Development roadmap
+
+1. Harden the semantic kernel, layout and animation system; expand reusable widgets.
+2. Add accessibility, text shaping, input composition, themes, and safe agent sessions.
+3. Build real applications with Brow and refine the public API.
+4. **Brow Editor (later):** a visual GUI designer built entirely with Brow. Planned features include a component palette, drag-and-drop layout, property and action inspectors, live preview, semantic contract validation and source generation. It is not part of this release.
+5. Integrate Brow into Wrob when the framework is ready.
 
 ## License
 
-Original Brow source will be provided under [1License 1.0](LICENSE), a
-custom source-available reciprocal license. Commercial applications can
-use Brow under their own licenses; redistributed modifications to Brow
-must preserve 1License and corresponding source access, and Brow itself
-and its forks cannot be sold for money. See the license for the exact terms.
-
-Third-party material retains its respective license. 1License is not
-OSI-approved and should receive qualified legal review before broad adoption.
+[1License 1.0](LICENSE). Commercial independent applications are permitted;
+redistributed covered modifications retain the same license and source
+access. Direct monetary sale of the covered project and its forks is
+prohibited. Third-party dependencies retain their own licenses. This is
+a custom source-available license, not OSI-approved.
