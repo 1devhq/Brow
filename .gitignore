@@ -1,0 +1,5 @@
+/build/
+/build-*/
+*.bmp
+*.sock
+__pycache__/
