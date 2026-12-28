@@ -14,6 +14,7 @@ enum class Align { Stretch, Start, Center, End };
 struct LayoutStyle {
     float min_width=0, max_width=0, weight=1, min_height=0;
     float gap=-1, padding=-1, responsive_cell=0;
+    float viewport_height=0; // Scroll viewport height (0 = 240 logical pixels).
     Align align=Align::Stretch; // Child position within its horizontal cell.
     Align justify=Align::Start; // Container position of unused row space.
 };
@@ -43,8 +44,10 @@ struct Theme {
     Json to_json() const;
     void validate() const;
 };
-struct Placement { std::size_t widget; Rect rect; };
-struct WidgetLayout { std::vector<Placement> placements; float height=0; };
+inline constexpr std::size_t no_widget=static_cast<std::size_t>(-1);
+struct Placement { std::size_t widget; Rect rect; std::size_t scroll_parent=no_widget; };
+struct ScrollRegion {std::size_t widget; Rect viewport; float content_height=0;};
+struct WidgetLayout { std::vector<Placement> placements; float height=0; std::vector<ScrollRegion> scroll_regions; };
 bool is_container(WidgetKind kind);
 bool is_interactive(WidgetKind kind);
 // Stateless layout: returns content coordinates, including offscreen rows.

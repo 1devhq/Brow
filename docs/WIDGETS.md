@@ -153,3 +153,36 @@ clears accumulated counters. This is not a custom GPU backend, and actual
 frame pacing depends on renderer and display. Full text shaping, independent
 nested scrolling, effects/shaders, and native accessibility bridges remain
 future work.
+
+## Engine extensions
+
+Select GPU APIs with `--backend vulkan`, `--backend direct3d12`, or
+`--backend metal`. They use the real SDL GPU device and never silently
+fall back when explicitly requested. `--backend auto` prefers the SDL GPU
+renderer then falls back to the platform renderer; `--backend legacy` and
+`--backend software` are available for troubleshooting. SDL 3.4+ is required
+for explicit GPU devices and shader rendering. `--list-backends` enumerates
+compiled drivers, not guaranteed hardware support. `--render-stats` prints
+actual renderer/device and counters. `--frames N` is a bounded smoke run.
+
+Brow now uses FreeType, HarfBuzz, FriBidi and utf8proc for text. Fonts are
+shaped in script/directional runs, including kerning, ligatures, combining
+marks and right-to-left runs. The renderer tries additional system faces
+for missing glyphs. Color emoji and full Unicode visual caret navigation
+are not implemented yet. Editing deletes extended grapheme clusters
+and shows platform IME composition. Build dependencies now include
+`harfbuzz`, `fribidi`, `utf8proc` (Arch package libutf8proc).
+
+For an independent scroll viewport use `begin(WidgetKind::Scroll, ...)`
+and set `LayoutStyle::viewport_height` (default 240 logical pixels).
+Wheel movement scrolls the innermost visible region, bubbles at its ends,
+and keyboard focus is revealed through enclosing scroll regions.
+
+The public `brow/effects.hpp` provides target `Layer` textures and a
+`Compositor` for scoped drawing, opacity, separable nine-tap blur, and
+developer-supplied compiled GPU fragment programs. Blur is intended for
+opaque layers, uses two passes, and clamps edge samples. Custom programs
+must match SDL's fragment resource binding convention; sampler 0 is the
+source layer and optional fragment uniform block 0 is copied from caller
+data. Explicit unsupported shader requests fail with an error. The sample
+`examples/shaders/recolor.frag` compiles to SPIR-V with glslangValidator.

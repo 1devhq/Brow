@@ -9,7 +9,7 @@ bool horizontal(WidgetKind k){return k==WidgetKind::Row||k==WidgetKind::Toolbar;
 bool data(WidgetKind k){return k==WidgetKind::List||k==WidgetKind::Table||k==WidgetKind::Tree;}
 bool framed(WidgetKind k){return k==WidgetKind::Panel||k==WidgetKind::Card||k==WidgetKind::Scroll||k==WidgetKind::Sidebar||k==WidgetKind::Menu||k==WidgetKind::Dialog;}
 void validate(const LayoutStyle& s){
-    for(float v:{s.min_width,s.max_width,s.weight,s.min_height,s.responsive_cell})if(!std::isfinite(v)||v<0||v>10000)throw std::invalid_argument("invalid layout constraint");
+    for(float v:{s.min_width,s.max_width,s.weight,s.min_height,s.responsive_cell,s.viewport_height})if(!std::isfinite(v)||v<0||v>10000)throw std::invalid_argument("invalid layout constraint");
     for(float v:{s.gap,s.padding})if(!std::isfinite(v)||(v<0&&v!=-1)||v>128)throw std::invalid_argument("invalid layout spacing");
     if(static_cast<unsigned>(s.align)>static_cast<unsigned>(Align::End)||static_cast<unsigned>(s.justify)>static_cast<unsigned>(Align::End))throw std::invalid_argument("invalid alignment");
     if(s.max_width>0&&s.max_width<s.min_width)throw std::invalid_argument("invalid width bounds");
@@ -57,7 +57,7 @@ struct Engine {
     }
     // One recursive pass: descendants are laid out at their actual allocated
     // width, so breakpoint changes propagate to all ancestor heights.
-    float arrange(std::size_t parent,const std::vector<std::size_t>& sub,Rect box){
+    float arrange(std::size_t parent,const std::vector<std::size_t>& sub,Rect box,std::size_t scroll_parent=no_widget){
         if(sub.empty())return 0;
         unsigned n=cols(parent,box.w,sub);
         float g=gap(parent);float xgap=n>1?std::min(g,box.w/static_cast<float>(n-1)):0;
@@ -74,12 +74,18 @@ struct Engine {
                 if(w.layout.align!=Align::Stretch&&w.layout.min_width>0)width=std::min(width,w.layout.min_width);
                 // Even under extreme narrow windows, boxes never exceed their cell.
                 float xx=x+offset(w.layout.align,std::max(0.f,sz[j]-width));
-                auto index=result.placements.size();result.placements.push_back({i,{xx,y,width,0}});
+                auto index=result.placements.size();result.placements.push_back({i,{xx,y,width,0},scroll_parent});
                 float h=0;
                 if(is_container(w.kind)){
                     float p=std::min(pad(i),width*0.5f);
-                    h=arrange(i,children[w.id],{xx+p,y+p+header(i),std::max(0.f,width-2*p),box.h})+2*p+header(i);
-                    h=std::max({h,w.height,w.layout.min_height});
+                    Rect inner{xx+p,y+p+header(i),std::max(0.f,width-2*p),box.h};
+                    const bool scrolling=w.kind==WidgetKind::Scroll;
+                    const float content=arrange(i,children[w.id],inner,scrolling?i:scroll_parent);
+                    if(scrolling){
+                        inner.h=w.layout.viewport_height>0?w.layout.viewport_height:240;
+                        h=std::max({inner.h+2*p+header(i),w.height,w.layout.min_height});
+                        inner.h=std::max(0.f,h-2*p-header(i));result.scroll_regions.push_back({i,inner,content});
+                    }else h=std::max({content+2*p+header(i),w.height,w.layout.min_height});
                 }else h=leaf(i);
                 result.placements[index].rect.h=h;
                 rowheight=std::max(rowheight,h);x+=sz[j]+xgap;
@@ -109,7 +115,7 @@ WidgetLayout layout_widgets(const std::vector<Widget>& w,const State& s,Rect vie
         float width=std::min(640.f,viewport.w);
         Rect box{viewport.x+(viewport.w-width)/2,viewport.y,width,viewport.h};
         e.result.height=e.arrange(w.size(),{modal},box);
-        float dy=std::max(0.f,(viewport.h-e.result.height)/2);for(auto& p:e.result.placements)p.rect.y+=dy;
+        float dy=std::max(0.f,(viewport.h-e.result.height)/2);for(auto& p:e.result.placements)p.rect.y+=dy;for(auto& r:e.result.scroll_regions)r.viewport.y+=dy;
     }else e.result.height=e.arrange(w.size(),e.children[""],viewport);
     return e.result;
 }

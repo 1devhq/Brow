@@ -6,18 +6,25 @@ jobs:
     container: archlinux:base
     steps:
       - name: Install build dependencies
-        run: pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf jsoncpp sdl3 freetype2 fontconfig ttf-dejavu python
+        run: pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf jsoncpp sdl3 freetype2 fontconfig harfbuzz fribidi libutf8proc ttf-dejavu python
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
       - run: ./build/brow-studio --screenshot build/brow-studio.bmp
+      - name: Install Vulkan software driver and shader compiler
+        run: pacman -S --noconfirm --needed vulkan-swrast glslang xorg-server-xvfb xorg-xauth
+      - name: Real Vulkan device and fragment shader conformance
+        run: |
+          glslangValidator -V examples/shaders/recolor.frag -o build/recolor.spv
+          xvfb-run -a ./build/brow-gpu-tests build/recolor.spv
+          xvfb-run -a ./build/brow-gallery --backend vulkan --frames 2 --render-stats
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install native dependencies
-        run: vcpkg install jsoncpp sdl3 freetype --triplet x64-windows
+        run: vcpkg install jsoncpp sdl3 freetype harfbuzz fribidi utf8proc --triplet x64-windows
       - name: Configure (MSVC)
         run: cmake -S . -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
       - run: cmake --build build --config Release --parallel

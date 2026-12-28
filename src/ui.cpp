@@ -1,6 +1,9 @@
 #include "brow/ui.hpp"
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include <hb.h>
+#include <hb-ft.h>
+#include <fribidi.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -90,10 +93,10 @@ std::string match_font(const char*family,bool bold){
 struct Canvas::Impl{
     SDL_Renderer* r;
     FT_Library library=nullptr;
-    std::array<FT_Face,3> faces{};
+    std::vector<FT_Face> faces;
 #ifdef _WIN32
     // FT_New_Memory_Face borrows these bytes until FT_Done_Face.
-    std::array<std::vector<unsigned char>,3> font_bytes;
+    std::vector<std::vector<unsigned char>> font_bytes;
 #endif
     static constexpr int atlas_size=1024,max_pages=4;
     struct Glyph{SDL_Texture* tex=nullptr;int x=0,y=0,w=0,h=0,left=0,top=0;float advance=0;bool rasterized=false;};
@@ -141,22 +144,89 @@ struct Canvas::Impl{
     struct Bitmap {SDL_Texture* tex=nullptr;int w=0,h=0;};
     std::map<std::string,Bitmap> bitmaps;
     std::map<std::tuple<int,int,unsigned>,Glyph> glyphs;
+    struct ShapedGlyph{int face;unsigned glyph;float x,y;};
+    struct ShapedLine{std::vector<ShapedGlyph> glyphs;float width=0;bool rtl=false;};
+    std::map<std::tuple<int,int,std::string>,ShapedLine> shaped;
+    std::size_t shaped_glyphs=0;
+    int fallback(int base,unsigned cp)const{
+        if(FT_Get_Char_Index(faces[base],cp))return base;
+        for(std::size_t i=0;i<faces.size();++i)if(FT_Get_Char_Index(faces[i],cp))return static_cast<int>(i);
+        return base;
+    }
+    const ShapedLine& shape(int face,int px,std::string_view text){
+        auto first=text.find('\n');if(first!=std::string_view::npos)text=text.substr(0,first);
+        // Bound the cost of developer-controlled labels and cache entries.
+        text=text.substr(0,std::min<std::size_t>(text.size(),16384));
+        auto key=std::make_tuple(face,px,std::string(text));auto found=shaped.find(key);if(found!=shaped.end())return found->second;
+        if(shaped.size()>=512||shaped_glyphs>=65536){shaped.clear();shaped_glyphs=0;}
+        ShapedLine out;auto cps=decode(text);const auto n=static_cast<int>(cps.size());
+        if(n){
+            std::vector<FriBidiChar> bidi(cps.begin(),cps.end());
+            std::vector<FriBidiStrIndex> logical_to_visual(n);std::vector<FriBidiLevel> levels(n);
+            FriBidiParType direction=FRIBIDI_PAR_ON;
+            if(!fribidi_log2vis(bidi.data(),n,&direction,nullptr,logical_to_visual.data(),nullptr,levels.data())){
+                for(int i=0;i<n;++i){logical_to_visual[i]=i;levels[i]=0;}
+            }
+            struct Run {int begin,end,face,order;FriBidiLevel level;hb_script_t script;};
+            std::vector<Run> runs;
+            auto* unicode=hb_unicode_funcs_get_default();
+            auto is_neutral=[](hb_script_t s){return s==HB_SCRIPT_COMMON||s==HB_SCRIPT_INHERITED||s==HB_SCRIPT_UNKNOWN;};
+            std::vector<hb_script_t> scripts(n);
+            for(int i=0;i<n;++i)scripts[i]=hb_unicode_script(unicode,cps[i]);
+            // Common/inherited characters adopt adjacent script where possible.
+            hb_script_t next=HB_SCRIPT_UNKNOWN;
+            for(int i=n-1;i>=0;--i){if(is_neutral(scripts[i])){if(!is_neutral(next))scripts[i]=next;}else next=scripts[i];}
+            hb_script_t prev=HB_SCRIPT_UNKNOWN;
+            for(int i=0;i<n;++i){if(is_neutral(scripts[i])&&!is_neutral(prev))scripts[i]=prev;else if(!is_neutral(scripts[i]))prev=scripts[i];}
+            for(int i=0;i<n;++i){
+                int f=fallback(face,cps[i]);
+                // A combining mark, variation selector or joiner should stay
+                // with its preceding face whenever that face can display it.
+                auto cat=hb_unicode_general_category(unicode,cps[i]);
+                if(!runs.empty()&&(cat==HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK||cat==HB_UNICODE_GENERAL_CATEGORY_SPACING_MARK||cps[i]==0x200d||cps[i]==0xfe0f)){
+                    int prior=runs.back().face;if(FT_Get_Char_Index(faces[prior],cps[i])||cps[i]==0x200d||cps[i]==0xfe0f)f=prior;
+                }
+                if(!runs.empty()&&runs.back().face==f&&runs.back().level==levels[i]&&runs.back().script==scripts[i]){runs.back().end=i+1;runs.back().order=std::min(runs.back().order,static_cast<int>(logical_to_visual[i]));}
+                else runs.push_back({i,i+1,f,static_cast<int>(logical_to_visual[i]),levels[i],scripts[i]});
+            }
+            std::stable_sort(runs.begin(),runs.end(),[](const Run& a,const Run& b){return a.order<b.order;});
+            float pen=0;
+            for(auto run:runs){
+                auto f=faces[run.face];if(FT_Set_Pixel_Sizes(f,0,px))continue;
+                auto* font=hb_ft_font_create_referenced(f);auto* buf=hb_buffer_create();
+                hb_buffer_add_codepoints(buf,cps.data(),n,run.begin,run.end-run.begin);
+                hb_buffer_set_direction(buf,run.level%2?HB_DIRECTION_RTL:HB_DIRECTION_LTR);
+                hb_buffer_set_script(buf,run.script);hb_buffer_guess_segment_properties(buf);
+                hb_shape(font,buf,nullptr,0);
+                unsigned count=0;auto* infos=hb_buffer_get_glyph_infos(buf,&count);auto* positions=hb_buffer_get_glyph_positions(buf,&count);
+                if(run.level%2)out.rtl=true;
+                for(unsigned j=0;j<count;++j){
+                    out.glyphs.push_back({run.face,infos[j].codepoint,pen+positions[j].x_offset/64.f,positions[j].y_offset/64.f});
+                    pen+=positions[j].x_advance/64.f;
+                }
+                hb_buffer_destroy(buf);hb_font_destroy(font);
+            }
+            out.width=std::max(0.f,pen);
+        }
+        shaped_glyphs+=out.glyphs.size();return shaped.emplace(std::move(key),std::move(out)).first->second;
+    }
     explicit Impl(SDL_Renderer*renderer):r(renderer){
         if(FT_Init_FreeType(&library))throw std::runtime_error("FreeType init failed.");
         try{
 #ifdef _WIN32
-            const std::array<std::filesystem::path,3> files={
-                windows_font(L"segoeui.ttf",L"arial.ttf"),
-                windows_font(L"segoeuib.ttf",L"arialbd.ttf"),
-                windows_font(L"consola.ttf",L"cour.ttf")};
-            for(std::size_t i=0;i<files.size();++i){
-                font_bytes[i]=read_font(files[i]);
-                if(FT_New_Memory_Face(library,font_bytes[i].data(),static_cast<FT_Long>(font_bytes[i].size()),0,&faces[i]))
-                    throw std::runtime_error("FreeType Windows font load failed.");
-            }
+            auto load=[&](const std::filesystem::path& path){
+                auto bytes=read_font(path);FT_Face face=nullptr;
+                if(FT_New_Memory_Face(library,bytes.data(),static_cast<FT_Long>(bytes.size()),0,&face))throw std::runtime_error("FreeType Windows font load failed.");
+                font_bytes.push_back(std::move(bytes));faces.push_back(face);
+            };
+            load(windows_font(L"segoeui.ttf",L"arial.ttf"));load(windows_font(L"segoeuib.ttf",L"arialbd.ttf"));load(windows_font(L"consola.ttf",L"cour.ttf"));
+            for(auto name:{L"seguisym.ttf",L"arial.ttf",L"tahoma.ttf",L"msyh.ttc",L"msgothic.ttc",L"nirmala.ttf"})try{load(windows_font(name,name));}catch(const std::exception&){}
 #else
-            std::array<std::string,3> files={match_font("sans-serif",false),match_font("sans-serif",true),match_font("monospace",false)};
-            for(std::size_t i=0;i<files.size();++i)if(FT_New_Face(library,files[i].c_str(),0,&faces[i]))throw std::runtime_error("FreeType font load failed.");
+            std::vector<std::string> files={match_font("sans-serif",false),match_font("sans-serif",true),match_font("monospace",false)};
+            for(auto family:{"Noto Sans Arabic","Noto Sans Hebrew","Noto Sans Devanagari","Noto Sans CJK SC","Noto Sans Symbols 2","DejaVu Sans"}){
+                auto file=match_font(family,false);if(std::find(files.begin(),files.end(),file)==files.end())files.push_back(std::move(file));
+            }
+            for(std::size_t i=0;i<files.size();++i){FT_Face face=nullptr;if(!FT_New_Face(library,files[i].c_str(),0,&face))faces.push_back(face);else if(i<3)throw std::runtime_error("FreeType font load failed.");}
 #endif
         }catch(...){for(auto f:faces)if(f)FT_Done_Face(f);FT_Done_FreeType(library);throw;}
         SDL_SetRenderDrawBlendMode(r,SDL_BLENDMODE_BLEND);
@@ -169,13 +239,13 @@ struct Canvas::Impl{
         if(it==glyphs.end()){
             if(glyphs.size()>=16384){reset_atlas();glyphs.clear();}
             Glyph g;FT_Set_Pixel_Sizes(f,0,px);
-            if(!FT_Load_Char(f,cp,FT_LOAD_DEFAULT))g.advance=f->glyph->advance.x/64.0f;
+            if(!FT_Load_Glyph(f,cp,FT_LOAD_DEFAULT))g.advance=f->glyph->advance.x/64.0f;
             it=glyphs.emplace(key,g).first;
         }
         auto& g=it->second;
         if(!draw||g.rasterized)return g;
         FT_Set_Pixel_Sizes(f,0,px);
-        if(!FT_Load_Char(f,cp,FT_LOAD_RENDER)){
+        if(!FT_Load_Glyph(f,cp,FT_LOAD_RENDER)){
             auto slot=f->glyph;g.w=static_cast<int>(slot->bitmap.width);g.h=static_cast<int>(slot->bitmap.rows);g.left=slot->bitmap_left;g.top=slot->bitmap_top;
             if(g.w>0&&g.h>0&&slot->bitmap.pixel_mode==FT_PIXEL_MODE_GRAY){
                 auto* p=allocate(g.w,g.h);
@@ -200,6 +270,8 @@ struct Canvas::Impl{
 };
 Canvas::Canvas(SDL_Renderer*r):impl_(std::make_unique<Impl>(r)){}
 Canvas::~Canvas()=default;
+float Canvas::pixel_scale()const{return impl_->pixel_scale;}
+SDL_Renderer* Canvas::native_renderer()const{return impl_->r;}
 void Canvas::set_pixel_scale(float scale){if(std::isfinite(scale))impl_->pixel_scale=std::clamp(scale,1.f,4.f);}
 void Canvas::sync_pixel_scale(int w,int h){
     int dw=0,dh=0;if(w>0&&h>0&&SDL_GetRenderOutputSize(impl_->r,&dw,&dh))set_pixel_scale(std::min(dw/static_cast<float>(w),dh/static_cast<float>(h)));
@@ -247,17 +319,18 @@ void Canvas::text(float x,float y,std::string_view s,int px,Color col,bool bold,
     int f=mono?2:(bold?1:0);px=std::clamp(px,8,100);
     const int raster_px=static_cast<int>(std::lround(px*impl_->pixel_scale));
     const float scale=raster_px/static_cast<float>(px);
-    auto chars=decode(s);
-    // Warm glyphs first, so a cold string can also form a single atlas batch.
-    for(unsigned cp:chars){if(cp=='\n')break;impl_->glyph(f,raster_px,cp,true);}
-    for(unsigned cp:chars){if(cp=='\n')break;auto& g=impl_->glyph(f,raster_px,cp,true);impl_->quad(g,x+g.left/scale,y+px-g.top/scale,scale,col);x+=g.advance/scale;}
+    const auto& line=impl_->shape(f,raster_px,s);
+    for(const auto& item:line.glyphs)impl_->glyph(item.face,raster_px,item.glyph,true);
+    for(const auto& item:line.glyphs){auto& g=impl_->glyph(item.face,raster_px,item.glyph,true);impl_->quad(g,x+(item.x+g.left)/scale,y+px-(item.y+g.top)/scale,scale,col);}
     impl_->flush();
 }
-float Canvas::measure(std::string_view s,int px,bool bold,bool mono){
-    float w=0;const int f=mono?2:(bold?1:0);px=std::clamp(px,8,100);
+TextMetrics Canvas::text_metrics(std::string_view s,int px,bool bold,bool mono){
+    const int f=mono?2:(bold?1:0);px=std::clamp(px,8,100);
     const int raster_px=static_cast<int>(std::lround(px*impl_->pixel_scale));const float scale=raster_px/static_cast<float>(px);
-    for(unsigned cp:decode(s)){if(cp=='\n')break;w+=impl_->glyph(f,raster_px,cp).advance/scale;}return w;
+    const auto& line=impl_->shape(f,raster_px,s);return {line.width/scale,line.glyphs.size(),line.rtl};
 }
+float Canvas::measure(std::string_view s,int px,bool bold,bool mono){return text_metrics(s,px,bold,mono).width;}
+
 bool Canvas::image(Rect r,std::string_view path){
     if(r.w<=0||r.h<=0)return false;
     auto key=std::string(path);auto it=impl_->bitmaps.find(key);

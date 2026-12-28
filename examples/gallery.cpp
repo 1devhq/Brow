@@ -59,15 +59,18 @@ int main(int argc,char** argv){
              .data(WidgetKind::Tree,"tree","Tree (read only)","tree")
           .end()
           .begin(WidgetKind::Card,"table.card","Data")
-             .data(WidgetKind::Table,"table","Processes / ID / Status","rows")
+             .begin(WidgetKind::Scroll,"process.scroll","Processes")
+                .data(WidgetKind::Table,"table","Processes / ID / Status","rows")
+             .end()
           .end()
        .end()
-       .data(WidgetKind::List,"list","List","list")
+       .begin(WidgetKind::Scroll,"list.scroll","Items").data(WidgetKind::List,"list","List","list").end()
        .begin_if(WidgetKind::Dialog,"dialog","Example dialog","dialog",true)
           .label("dialog.text","Only this modal receives input.")
           .button("dialog.close.button","Close dialog","dialog.close")
        .end();
     LayoutStyle grid;grid.responsive_cell=380;grid.gap=14;app.layout("gallery",grid);
     LayoutStyle status;status.weight=2;app.layout("status",status);
+    LayoutStyle scroll;scroll.viewport_height=280;app.layout("process.scroll",scroll).layout("list.scroll",scroll);
     return run(app,argc,argv);
 }
