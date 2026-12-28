@@ -1,7 +1,18 @@
 #include "brow/ui.hpp"
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#else
 #include <fontconfig/fontconfig.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -37,6 +48,33 @@ std::vector<unsigned> decode(std::string_view s){
     }
     return out;
 }
+#ifdef _WIN32
+// Use the OS font files directly, without requiring Fontconfig on Windows.
+std::filesystem::path windows_font(const wchar_t* primary,const wchar_t* fallback){
+    wchar_t directory[MAX_PATH+1]{};
+    const auto size=GetWindowsDirectoryW(directory,MAX_PATH+1);
+    if(!size||size>MAX_PATH)throw std::runtime_error("Windows font directory unavailable.");
+    const auto base=std::filesystem::path(directory)/L"Fonts";
+    for(const auto* name:{primary,fallback}){
+        const auto path=base/name;
+        if(std::filesystem::is_regular_file(path))return path;
+    }
+    throw std::runtime_error("Required Windows font file unavailable.");
+}
+std::vector<unsigned char> read_font(const std::filesystem::path& path){
+    std::ifstream file(path,std::ios::binary|std::ios::ate);
+    if(!file)throw std::runtime_error("Cannot open Windows font.");
+    const auto size=static_cast<std::streamoff>(file.tellg());
+    const auto limit=static_cast<std::streamoff>(64*1024*1024);
+    if(size<=0||size>limit||size>std::numeric_limits<FT_Long>::max())
+        throw std::runtime_error("Invalid Windows font size.");
+    std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+    file.seekg(0);
+    if(!file.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size())))
+        throw std::runtime_error("Cannot read Windows font.");
+    return bytes;
+}
+#else
 std::string match_font(const char*family,bool bold){
     FcPattern* p=FcPatternCreate();FcPatternAddString(p,FC_FAMILY,reinterpret_cast<const FcChar8*>(family));
     FcPatternAddInteger(p,FC_WEIGHT,bold?FC_WEIGHT_BOLD:FC_WEIGHT_REGULAR);
@@ -47,18 +85,35 @@ std::string match_font(const char*family,bool bold){
     if(FcPatternGetString(m,FC_FILE,0,&file)==FcResultMatch)out=reinterpret_cast<const char*>(file);
     FcPatternDestroy(m);if(out.empty())throw std::runtime_error("Font file is unavailable.");return out;
 }
+#endif
 }
 struct Canvas::Impl{
     SDL_Renderer* r;
     FT_Library library=nullptr;
     std::array<FT_Face,3> faces{};
+#ifdef _WIN32
+    // FT_New_Memory_Face borrows these bytes until FT_Done_Face.
+    std::array<std::vector<unsigned char>,3> font_bytes;
+#endif
     struct Glyph{SDL_Texture* tex=nullptr;int w=0,h=0,left=0,top=0;float advance=0;};
     std::map<std::tuple<int,int,unsigned>,Glyph> glyphs;
     explicit Impl(SDL_Renderer*renderer):r(renderer){
         if(FT_Init_FreeType(&library))throw std::runtime_error("FreeType init failed.");
         try{
+#ifdef _WIN32
+            const std::array<std::filesystem::path,3> files={
+                windows_font(L"segoeui.ttf",L"arial.ttf"),
+                windows_font(L"segoeuib.ttf",L"arialbd.ttf"),
+                windows_font(L"consola.ttf",L"cour.ttf")};
+            for(std::size_t i=0;i<files.size();++i){
+                font_bytes[i]=read_font(files[i]);
+                if(FT_New_Memory_Face(library,font_bytes[i].data(),static_cast<FT_Long>(font_bytes[i].size()),0,&faces[i]))
+                    throw std::runtime_error("FreeType Windows font load failed.");
+            }
+#else
             std::array<std::string,3> files={match_font("sans-serif",false),match_font("sans-serif",true),match_font("monospace",false)};
             for(std::size_t i=0;i<files.size();++i)if(FT_New_Face(library,files[i].c_str(),0,&faces[i]))throw std::runtime_error("FreeType font load failed.");
+#endif
         }catch(...){for(auto f:faces)if(f)FT_Done_Face(f);FT_Done_FreeType(library);throw;}
         SDL_SetRenderDrawBlendMode(r,SDL_BLENDMODE_BLEND);
     }

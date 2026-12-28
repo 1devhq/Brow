@@ -8,8 +8,8 @@ same state; an LLM does not have to infer intent from pixels.
 
 **v0.1.0 — first experimental implementation.** No Qt, GTK, Electron,
 JavaScript or web frontend. C++20 core; SDL3 for native windows, input and
-hardware-accelerated rendering where supported; FreeType and Fontconfig
-for cached text glyphs; JsonCpp for the wire protocol.
+hardware-accelerated rendering where supported; FreeType for cached text glyphs,
+Fontconfig for Linux font discovery; JsonCpp for the wire protocol.
 
 ## Implemented
 
@@ -18,7 +18,7 @@ for cached text glyphs; JsonCpp for the wire protocol.
 - Typed parameters, disabled reasons, provenance labels and action allowlists.
 - Atomic batches, optimistic revision checks and non-mutating previews.
 - Structured JSON-lines protocol through stdin/stdout, and opt-in Unix socket
-  integration with the visual demo.
+  integration with the visual demo on Linux.
 - Custom native drawing API, rounded geometry, flexible layout, glyph cache,
   frame-independent easing and reduced-motion controls. No constant repaint
   when idle.
@@ -51,6 +51,28 @@ cmake -S . -B build-core -G Ninja -DBROW_BUILD_GUI=OFF
 cmake --build build-core
 ./build-core/brow-agent
 ```
+
+## Build (Windows x64 / MSVC)
+
+Experimental Windows GUI port. Install Visual Studio 2022 Build Tools with
+Desktop development with C++, CMake, Git, Python and vcpkg. In PowerShell,
+set `VCPKG_ROOT` to your vcpkg installation directory, then:
+
+```powershell
+& "$env:VCPKG_ROOT/vcpkg.exe" install jsoncpp sdl3 freetype --triplet x64-windows
+git clone https://github.com/1devhq/Brow.git
+cd Brow
+cmake -S . -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\brow-studio.exe
+```
+
+Windows uses SDL3 for windows/input/rendering and FreeType with installed
+Windows font files rather than Fontconfig. Standalone `brow-agent.exe` uses
+the same JSONL protocol. Live Studio agent sockets are Linux-only; Windows
+rejects `--agent-socket` explicitly until a secured local transport is implemented.
+The Windows CI job builds and tests the port, including the software renderer.
 
 ## Agent workflow
 

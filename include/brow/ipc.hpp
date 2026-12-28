@@ -2,7 +2,8 @@
 #include "brow/core.hpp"
 #include <memory>
 namespace brow {
-// Optional, Linux/Unix local IPC. No network listener, no external actions.
+// Optional Linux local IPC; constructor rejects unsupported platforms.
+// No network listener, no external actions.
 class LocalServer {
 public:
     explicit LocalServer(const std::string& path);

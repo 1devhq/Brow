@@ -12,3 +12,18 @@ jobs:
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
       - run: ./build/brow-studio --screenshot build/brow-studio.bmp
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native dependencies
+        run: vcpkg install jsoncpp sdl3 freetype --triplet x64-windows
+      - name: Configure (MSVC)
+        run: cmake -S . -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+      - run: cmake --build build --config Release --parallel
+      - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Upload software-rendered screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: brow-windows-screenshot
+          path: build/brow-test.bmp
