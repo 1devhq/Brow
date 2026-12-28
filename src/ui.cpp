@@ -1,0 +1,116 @@
+#include "brow/ui.hpp"
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <fontconfig/fontconfig.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <map>
+#include <tuple>
+#include <vector>
+#include <stdexcept>
+
+namespace brow {
+Color mix(Color a,Color b,float t){
+    t=std::clamp(t,0.0f,1.0f);auto c=[&](int x,int y){return static_cast<unsigned char>(std::lround(x+(y-x)*t));};
+    return {c(a.r,b.r),c(a.g,b.g),c(a.b,b.b),c(a.a,b.a)};
+}
+bool Motion::advance(float target,float dt,float seconds,bool reduce){
+    const float old=value;
+    if(reduce||seconds<=0||std::abs(target-value)<0.001f)value=target;
+    else value+=(target-value)*(1.0f-std::exp(-std::min(dt,0.1f)*5.0f/seconds));
+    return value!=old;
+}
+namespace {
+std::vector<unsigned> decode(std::string_view s){
+    std::vector<unsigned> out;out.reserve(s.size());
+    for(std::size_t i=0;i<s.size();){
+        unsigned c=static_cast<unsigned char>(s[i++]);if(c<128){out.push_back(c);continue;}
+        unsigned n=0,v=0,min=0;
+        if(c>=0xc2&&c<=0xdf){n=1;v=c&31;min=128;}
+        else if(c>=0xe0&&c<=0xef){n=2;v=c&15;min=2048;}
+        else if(c>=0xf0&&c<=0xf4){n=3;v=c&7;min=65536;}
+        else{out.push_back(0xfffd);continue;}
+        bool good=i+n<=s.size();for(unsigned j=0;good&&j<n;++j){unsigned x=static_cast<unsigned char>(s[i+j]);if((x&0xc0)!=0x80)good=false;else v=(v<<6)|(x&63);}
+        if(!good||v<min||v>0x10ffff||(v>=0xd800&&v<=0xdfff)){out.push_back(0xfffd);continue;}
+        i+=n;out.push_back(v);
+    }
+    return out;
+}
+std::string match_font(const char*family,bool bold){
+    FcPattern* p=FcPatternCreate();FcPatternAddString(p,FC_FAMILY,reinterpret_cast<const FcChar8*>(family));
+    FcPatternAddInteger(p,FC_WEIGHT,bold?FC_WEIGHT_BOLD:FC_WEIGHT_REGULAR);
+    FcConfigSubstitute(nullptr,p,FcMatchPattern);FcDefaultSubstitute(p);FcResult result;
+    FcPattern*m=FcFontMatch(nullptr,p,&result);FcPatternDestroy(p);
+    if(!m)throw std::runtime_error("Fontconfig could not find a font.");
+    FcChar8* file=nullptr;std::string out;
+    if(FcPatternGetString(m,FC_FILE,0,&file)==FcResultMatch)out=reinterpret_cast<const char*>(file);
+    FcPatternDestroy(m);if(out.empty())throw std::runtime_error("Font file is unavailable.");return out;
+}
+}
+struct Canvas::Impl{
+    SDL_Renderer* r;
+    FT_Library library=nullptr;
+    std::array<FT_Face,3> faces{};
+    struct Glyph{SDL_Texture* tex=nullptr;int w=0,h=0,left=0,top=0;float advance=0;};
+    std::map<std::tuple<int,int,unsigned>,Glyph> glyphs;
+    explicit Impl(SDL_Renderer*renderer):r(renderer){
+        if(FT_Init_FreeType(&library))throw std::runtime_error("FreeType init failed.");
+        try{
+            std::array<std::string,3> files={match_font("sans-serif",false),match_font("sans-serif",true),match_font("monospace",false)};
+            for(std::size_t i=0;i<files.size();++i)if(FT_New_Face(library,files[i].c_str(),0,&faces[i]))throw std::runtime_error("FreeType font load failed.");
+        }catch(...){for(auto f:faces)if(f)FT_Done_Face(f);FT_Done_FreeType(library);throw;}
+        SDL_SetRenderDrawBlendMode(r,SDL_BLENDMODE_BLEND);
+    }
+    ~Impl(){for(auto&[key,g]:glyphs){(void)key;if(g.tex)SDL_DestroyTexture(g.tex);}for(auto f:faces)if(f)FT_Done_Face(f);if(library)FT_Done_FreeType(library);}
+    Glyph& glyph(int face,int px,unsigned cp){
+        const auto key=std::make_tuple(face,px,cp);auto it=glyphs.find(key);if(it!=glyphs.end())return it->second;
+        if(glyphs.size()>=4096){for(auto&[k,g]:glyphs){(void)k;if(g.tex)SDL_DestroyTexture(g.tex);}glyphs.clear();}
+        Glyph g;auto f=faces[face];FT_Set_Pixel_Sizes(f,0,px);
+        if(!FT_Load_Char(f,cp,FT_LOAD_RENDER)){
+            auto slot=f->glyph;g.w=static_cast<int>(slot->bitmap.width);g.h=static_cast<int>(slot->bitmap.rows);g.left=slot->bitmap_left;g.top=slot->bitmap_top;g.advance=slot->advance.x/64.0f;
+            if(g.w>0&&g.h>0&&slot->bitmap.pixel_mode==FT_PIXEL_MODE_GRAY){
+                std::vector<unsigned char> rgba(static_cast<std::size_t>(g.w)*g.h*4,255);
+                for(int y=0;y<g.h;++y)for(int x=0;x<g.w;++x){
+                    const auto*row=slot->bitmap.buffer+(slot->bitmap.pitch>=0?y:(g.h-1-y))*std::abs(slot->bitmap.pitch);
+                    rgba[(static_cast<std::size_t>(y)*g.w+x)*4+3]=row[x];
+                }
+                g.tex=SDL_CreateTexture(r,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,g.w,g.h);
+                if(g.tex){SDL_UpdateTexture(g.tex,nullptr,rgba.data(),g.w*4);SDL_SetTextureBlendMode(g.tex,SDL_BLENDMODE_BLEND);}
+            }
+        }
+        return glyphs.emplace(key,g).first->second;
+    }
+};
+Canvas::Canvas(SDL_Renderer*r):impl_(std::make_unique<Impl>(r)){}
+Canvas::~Canvas()=default;
+void Canvas::clear(Color c){SDL_SetRenderDrawColor(impl_->r,c.r,c.g,c.b,c.a);SDL_RenderClear(impl_->r);}
+void Canvas::rect(Rect a,Color c){SDL_SetRenderDrawColor(impl_->r,c.r,c.g,c.b,c.a);SDL_FRect r{a.x,a.y,a.w,a.h};SDL_RenderFillRect(impl_->r,&r);}
+void Canvas::rounded(Rect b,float radius,Color c){
+    if(b.w<=0||b.h<=0)return;
+    radius=std::clamp(radius,0.0f,std::min(b.w,b.h)*0.5f);if(radius<0.5f){rect(b,c);return;}
+    constexpr int seg=10;constexpr float pi=3.14159265358979323846f;
+    std::array<SDL_Vertex,1+4*(seg+1)> v{};std::array<int,4*(seg+1)*3> indices{};
+    const SDL_FColor color{c.r/255.f,c.g/255.f,c.b/255.f,c.a/255.f};
+    v[0]={{b.x+b.w/2,b.y+b.h/2},color,{0,0}};
+    const float centers[4][2]={{b.x+b.w-radius,b.y+radius},{b.x+b.w-radius,b.y+b.h-radius},{b.x+radius,b.y+b.h-radius},{b.x+radius,b.y+radius}};
+    int n=1;
+    for(int k=0;k<4;++k)for(int j=0;j<=seg;++j){
+        const float theta=-pi/2+k*pi/2+j*pi/(2*seg);
+        v[n++]={{centers[k][0]+std::cos(theta)*radius,centers[k][1]+std::sin(theta)*radius},color,{0,0}};
+    }
+    for(int k=0;k<n-1;++k){indices[k*3]=0;indices[k*3+1]=k+1;indices[k*3+2]=(k+1)%(n-1)+1;}
+    SDL_RenderGeometry(impl_->r,nullptr,v.data(),n,indices.data(),static_cast<int>(indices.size()));
+}
+void Canvas::outline(Rect a,float r,Color border,Color fill,float t){rounded(a,r,border);rounded({a.x+t,a.y+t,a.w-2*t,a.h-2*t},std::max(0.f,r-t),fill);}
+void Canvas::line(float x1,float y1,float x2,float y2,Color c){SDL_SetRenderDrawColor(impl_->r,c.r,c.g,c.b,c.a);SDL_RenderLine(impl_->r,x1,y1,x2,y2);}
+void Canvas::text(float x,float y,std::string_view s,int px,Color col,bool bold,bool mono){
+    int f=mono?2:(bold?1:0);px=std::clamp(px,8,100);
+    for(unsigned cp:decode(s)){if(cp=='\n')break;auto&g=impl_->glyph(f,px,cp);
+        if(g.tex){SDL_SetTextureColorMod(g.tex,col.r,col.g,col.b);SDL_SetTextureAlphaMod(g.tex,col.a);SDL_FRect dst{x+g.left,y+px-g.top,static_cast<float>(g.w),static_cast<float>(g.h)};SDL_RenderTexture(impl_->r,g.tex,nullptr,&dst);}x+=g.advance;
+    }
+}
+float Canvas::measure(std::string_view s,int px,bool bold,bool mono){float w=0;const int f=mono?2:(bold?1:0);px=std::clamp(px,8,100);for(unsigned cp:decode(s)){if(cp=='\n')break;w+=impl_->glyph(f,px,cp).advance;}return w;}
+void Canvas::clip(Rect r){SDL_Rect c{static_cast<int>(r.x),static_cast<int>(r.y),static_cast<int>(r.w),static_cast<int>(r.h)};SDL_SetRenderClipRect(impl_->r,&c);}
+void Canvas::reset_clip(){SDL_SetRenderClipRect(impl_->r,nullptr);}
+}
