@@ -128,9 +128,9 @@ struct Window {
         return none;
     }
     bool animate(float dt){
-        bool changed=scroll_motion.advance(scroll_target,dt,t().motion,t().reduced_motion);scroll=std::clamp(scroll_motion.value,0.f,max_scroll());auto hot=hit(mx,my);
+        bool changed=scroll_motion.advance(scroll_target,dt,t().motion,t().reduced_motion);changed|=scroll_motion.value!=scroll_target||scroll_motion.velocity!=0;scroll=std::clamp(scroll_motion.value,0.f,max_scroll());auto hot=hit(mx,my);
         for(auto& a:visual){changed|=a.advance(dt,t().reduced_motion);changed|=a.active();}
-        for(std::size_t i=0;i<hover.size();++i)changed|=hover[i].advance(i==hot?1.f:0.f,dt,t().motion,t().reduced_motion);
+        for(std::size_t i=0;i<hover.size();++i){float target=i==hot?1.f:0.f;changed|=hover[i].advance(target,dt,t().motion,t().reduced_motion);changed|=hover[i].value!=target;}
         return changed;
     }
     void paint_data(Canvas& c,const Widget& w,Rect r,Rect v){
@@ -400,13 +400,13 @@ int run(App& app,int argc,char** argv){
         bool screenshot=!screenshot_path.empty();
         int width=1000,height=760;
         if(!SDL_Init(screenshot?0:SDL_INIT_VIDEO))throw std::runtime_error(SDL_GetError());
-        SDL_Window* window=nullptr;SDL_Surface* surface=nullptr;SDL_Renderer* renderer=nullptr;int rc=0;
+        SDL_Window* window=nullptr;SDL_Surface* surface=nullptr;SDL_Renderer* renderer=nullptr;int rc=0;bool vsync=false;
         try{
             if(screenshot){surface=SDL_CreateSurface(width,height,SDL_PIXELFORMAT_RGBA32);if(surface)renderer=SDL_CreateSoftwareRenderer(surface);}
-            else if(SDL_CreateWindowAndRenderer(app.title().c_str(),width,height,SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY,&window,&renderer)){SDL_SetWindowMinimumSize(window,480,320);SDL_SetRenderVSync(renderer,1);}
+            else if(SDL_CreateWindowAndRenderer(app.title().c_str(),width,height,SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY,&window,&renderer)){SDL_SetWindowMinimumSize(window,480,320);vsync=SDL_SetRenderVSync(renderer,1);}
             if(!renderer)throw std::runtime_error(SDL_GetError());
             if(!SDL_SetRenderLogicalPresentation(renderer,width,height,SDL_LOGICAL_PRESENTATION_LETTERBOX))throw std::runtime_error(SDL_GetError());
-            Canvas c(renderer);Window ui(app,window,width,height);ui.advance(false);ui.draw(c);SDL_RenderPresent(renderer);
+            Canvas c(renderer);c.sync_pixel_scale(width,height);Window ui(app,window,width,height);ui.advance(false);ui.draw(c);SDL_RenderPresent(renderer);
             if(screenshot){if(!SDL_SaveBMP(surface,screenshot_path.c_str()))throw std::runtime_error(SDL_GetError());}
             else{
                 bool running=true,animating=false;auto prev=SDL_GetTicks();
@@ -414,17 +414,22 @@ int run(App& app,int argc,char** argv){
                     SDL_Event e;bool dirty=false;
                     const auto* mode=animating?SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)):nullptr;
                     const int interval=mode&&mode->refresh_rate>0?std::clamp(static_cast<int>(1000.f/mode->refresh_rate),1,16):8;
-                    if(animating?SDL_WaitEventTimeout(&e,interval):SDL_WaitEvent(&e)){
+                    // VSync paces present itself; sleeping a whole frame first would
+                    // often miss the next refresh. Non-VSync renderers use a timer.
+                    if(animating?(vsync?SDL_PollEvent(&e):SDL_WaitEventTimeout(&e,interval)):SDL_WaitEvent(&e)){
                         do{
                             if(e.type==SDL_EVENT_QUIT||e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED){running=false;break;}
                             if(e.type==SDL_EVENT_WINDOW_RESIZED||e.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED){
-                                SDL_GetWindowSize(window,&ui.width,&ui.height);SDL_SetRenderLogicalPresentation(renderer,ui.width,ui.height,SDL_LOGICAL_PRESENTATION_LETTERBOX);ui.popup=none;ui.refresh();dirty=true;
+                                SDL_GetWindowSize(window,&ui.width,&ui.height);SDL_SetRenderLogicalPresentation(renderer,ui.width,ui.height,SDL_LOGICAL_PRESENTATION_LETTERBOX);c.sync_pixel_scale(ui.width,ui.height);ui.popup=none;ui.refresh();dirty=true;
                             }
                             SDL_ConvertEventToRenderCoordinates(renderer,&e);dirty=ui.event(e)||dirty||e.type==SDL_EVENT_WINDOW_EXPOSED;
                         }while(SDL_PollEvent(&e));
                     }
                     auto now=SDL_GetTicks();animating=ui.animate(animating?static_cast<float>(now-prev)/1000.f:0.001f);prev=now;
-                    if(running&&(dirty||animating)){ui.draw(c);SDL_RenderPresent(renderer);}
+                    if(running&&(dirty||animating)){
+                        const auto before=SDL_GetTicks();ui.draw(c);SDL_RenderPresent(renderer);
+                        if(vsync&&animating){const auto spent=SDL_GetTicks()-before;if(spent<static_cast<Uint64>(interval/2))SDL_Delay(static_cast<Uint32>(std::max(1,interval/2-static_cast<int>(spent))));}
+                    }
                 }
             }
         }catch(const std::exception& e){std::cerr<<e.what()<<'\n';rc=1;}

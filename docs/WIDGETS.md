@@ -138,13 +138,16 @@ The public animation header provides frame-rate-independent Tween easing
 and a critically damped Spring; switches, progress bars, keyboard-driven
 sliders and viewport scrolling use these primitives. Pointer dragging remains
 direct. The application window waits for events while idle and uses the
-display refresh rate to schedule active animation updates.
+display refresh rate to schedule active animation updates. VSync presents pace
+active frames without a full extra timer delay; timer fallback is used when
+VSync is unavailable.
 
 Canvas uses SDL3 renderer acceleration when available; software rendering
 remains supported for screenshots and tests. Visible text uses a bounded
 four-page 1024×1024 RGBA glyph atlas (16 MiB of texture storage maximum),
 with cached metrics separate from raster uploads and batched glyph geometry.
-Rounded rectangle arc coordinates are cached. Canvas::stats() exposes glyph
+Glyphs are rasterized at the physical output density (1–4×) while widget
+layout remains in logical coordinates. Rounded rectangle arc coordinates are cached. Canvas::stats() exposes glyph
 uploads, batches, atlas pages and untextured geometry calls; reset_stats()
 clears accumulated counters. This is not a custom GPU backend, and actual
 frame pacing depends on renderer and display. Full text shaping, independent

@@ -18,6 +18,9 @@ public:
     ~Canvas();
     Canvas(const Canvas&)=delete;
     Canvas&operator=(const Canvas&)=delete;
+    // Rasterize at display density while preserving logical layout coordinates.
+    void set_pixel_scale(float);
+    void sync_pixel_scale(int logical_width,int logical_height);
     RenderStats stats() const;
     void reset_stats();
     void clear(Color);

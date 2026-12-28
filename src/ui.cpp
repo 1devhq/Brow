@@ -100,6 +100,7 @@ struct Canvas::Impl{
     struct Page{SDL_Texture* tex=nullptr;int x=1,y=1,row=0;};
     std::vector<Page> pages;
     RenderStats counts;
+    float pixel_scale=1;
     std::vector<SDL_Vertex> vertices;
     std::vector<int> indices;
     SDL_Texture* pending=nullptr;
@@ -127,14 +128,14 @@ struct Canvas::Impl{
         SDL_SetTextureScaleMode(tex,SDL_SCALEMODE_LINEAR);
         pages.push_back({tex});return &pages.back();
     }
-    void quad(const Glyph& g,float x,float y,Color c){
+    void quad(const Glyph& g,float x,float y,float scale,Color c){
         if(!g.tex)return;
         if(pending!=g.tex||vertices.size()>=16384)flush();
         pending=g.tex;
         float u=g.x/float(atlas_size),v=g.y/float(atlas_size),u2=(g.x+g.w)/float(atlas_size),v2=(g.y+g.h)/float(atlas_size);
         SDL_FColor col{c.r/255.f,c.g/255.f,c.b/255.f,c.a/255.f};
-        int i=static_cast<int>(vertices.size());
-        vertices.insert(vertices.end(),{{{x,y},col,{u,v}},{{x+g.w,y},col,{u2,v}},{{x+g.w,y+g.h},col,{u2,v2}},{{x,y+g.h},col,{u,v2}}});
+        int i=static_cast<int>(vertices.size());float w=g.w/scale,h=g.h/scale;
+        vertices.insert(vertices.end(),{{{x,y},col,{u,v}},{{x+w,y},col,{u2,v}},{{x+w,y+h},col,{u2,v2}},{{x,y+h},col,{u,v2}}});
         indices.insert(indices.end(),{i,i+1,i+2,i,i+2,i+3});
     }
     struct Bitmap {SDL_Texture* tex=nullptr;int w=0,h=0;};
@@ -199,6 +200,10 @@ struct Canvas::Impl{
 };
 Canvas::Canvas(SDL_Renderer*r):impl_(std::make_unique<Impl>(r)){}
 Canvas::~Canvas()=default;
+void Canvas::set_pixel_scale(float scale){if(std::isfinite(scale))impl_->pixel_scale=std::clamp(scale,1.f,4.f);}
+void Canvas::sync_pixel_scale(int w,int h){
+    int dw=0,dh=0;if(w>0&&h>0&&SDL_GetRenderOutputSize(impl_->r,&dw,&dh))set_pixel_scale(std::min(dw/static_cast<float>(w),dh/static_cast<float>(h)));
+}
 RenderStats Canvas::stats()const{auto out=impl_->counts;out.atlas_pages=static_cast<unsigned>(impl_->pages.size());return out;}
 void Canvas::reset_stats(){impl_->counts={};}
 void Canvas::clear(Color c){SDL_SetRenderDrawColor(impl_->r,c.r,c.g,c.b,c.a);SDL_RenderClear(impl_->r);}
@@ -240,13 +245,19 @@ void Canvas::stroke(float x1,float y1,float x2,float y2,float thickness,Color c)
 }
 void Canvas::text(float x,float y,std::string_view s,int px,Color col,bool bold,bool mono){
     int f=mono?2:(bold?1:0);px=std::clamp(px,8,100);
+    const int raster_px=static_cast<int>(std::lround(px*impl_->pixel_scale));
+    const float scale=raster_px/static_cast<float>(px);
     auto chars=decode(s);
     // Warm glyphs first, so a cold string can also form a single atlas batch.
-    for(unsigned cp:chars){if(cp=='\n')break;impl_->glyph(f,px,cp,true);}
-    for(unsigned cp:chars){if(cp=='\n')break;auto& g=impl_->glyph(f,px,cp,true);impl_->quad(g,x+g.left,y+px-g.top,col);x+=g.advance;}
+    for(unsigned cp:chars){if(cp=='\n')break;impl_->glyph(f,raster_px,cp,true);}
+    for(unsigned cp:chars){if(cp=='\n')break;auto& g=impl_->glyph(f,raster_px,cp,true);impl_->quad(g,x+g.left/scale,y+px-g.top/scale,scale,col);x+=g.advance/scale;}
     impl_->flush();
 }
-float Canvas::measure(std::string_view s,int px,bool bold,bool mono){float w=0;const int f=mono?2:(bold?1:0);px=std::clamp(px,8,100);for(unsigned cp:decode(s)){if(cp=='\n')break;w+=impl_->glyph(f,px,cp).advance;}return w;}
+float Canvas::measure(std::string_view s,int px,bool bold,bool mono){
+    float w=0;const int f=mono?2:(bold?1:0);px=std::clamp(px,8,100);
+    const int raster_px=static_cast<int>(std::lround(px*impl_->pixel_scale));const float scale=raster_px/static_cast<float>(px);
+    for(unsigned cp:decode(s)){if(cp=='\n')break;w+=impl_->glyph(f,raster_px,cp).advance/scale;}return w;
+}
 bool Canvas::image(Rect r,std::string_view path){
     if(r.w<=0||r.h<=0)return false;
     auto key=std::string(path);auto it=impl_->bitmaps.find(key);

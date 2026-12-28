@@ -233,6 +233,7 @@ int main(int argc,char**argv){
         while(running){
             SDL_GetWindowSize(w,&width,&height);
             SDL_SetRenderLogicalPresentation(r,width,height,SDL_LOGICAL_PRESENTATION_LETTERBOX);
+            c.sync_pixel_scale(width,height);
             Layout layout(static_cast<float>(width),static_cast<float>(height));
             SDL_Event e;
             const auto handle=[&](SDL_Event& ev){
