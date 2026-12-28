@@ -92,7 +92,7 @@ ctest --test-dir build --output-on-failure
 ./build/brow-gallery --backend metal --render-stats
 ```
 
-See [Widgets and engine APIs](docs/WIDGETS.md) for GPU compositing, text
+Try `brow-effects` for live compositing and blur. See [Widgets and engine APIs](docs/WIDGETS.md) for GPU compositing, text
 shaping, accessibility, animations, nested scrolling and layout options.
 Explicit GPU backend selection and custom shader rendering require SDL 3.4+.
 

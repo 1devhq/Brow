@@ -40,7 +40,7 @@ void TextBuffer::vertical(int direction,bool extend){
 }
 void TextBuffer::erase_range(std::size_t a,std::size_t b){state_.text.erase(a,b-a);state_.cursor=state_.anchor=a;}
 bool TextBuffer::insert(std::string_view s,std::size_t max_bytes){
-    auto [a,b]=selection();if(state_.text.size()-(b-a)+s.size()>max_bytes)return false;if(s.empty()&&a==b)return true;
+    auto [a,b]=selection();auto remaining=state_.text.size()-(b-a);if(remaining>max_bytes||s.size()>max_bytes-remaining)return false;if(s.empty()&&a==b)return true;
     checkpoint();state_.text.replace(a,b-a,s);state_.cursor=state_.anchor=a+s.size();return true;
 }
 void TextBuffer::erase(bool backward){

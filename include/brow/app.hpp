@@ -8,7 +8,7 @@ namespace brow {
 enum class WidgetKind {
     Label, Button, Toggle, Checkbox, Slider, Number, Text, Multiline, Select,
     Radio, Tabs, Progress, List, Table, Tree, Chart, Separator,
-    Row, Column, Grid, Panel, Card, Scroll, Toolbar, Sidebar, Menu, Dialog, Icon, Image, Keybind
+    Row, Column, Grid, Panel, Card, Scroll, Toolbar, Sidebar, Menu, Dialog, Icon, Image, Keybind, Custom
 };
 enum class Align { Stretch, Start, Center, End };
 enum class Variant { Default, Primary, Quiet, Danger };
@@ -49,6 +49,8 @@ struct Theme {
     void validate() const;
 };
 inline constexpr std::size_t no_widget=static_cast<std::size_t>(-1);
+class Canvas;
+using CustomPainter=std::function<void(Canvas&,Rect,const State&,const Theme&)>;
 struct Placement { std::size_t widget; Rect rect; std::size_t scroll_parent=no_widget; };
 struct ScrollRegion {std::size_t widget; Rect viewport; float content_height=0;};
 struct WidgetLayout { std::vector<Placement> placements; float height=0; std::vector<ScrollRegion> scroll_regions; };
@@ -80,6 +82,8 @@ public:
     App& end();
     App& icon(std::string id,std::string caption,std::string glyph);
     App& image(std::string id,std::string caption,std::string path,float height=160);
+    App& custom(std::string id,std::string caption,float height,CustomPainter,std::string state={});
+    const CustomPainter* custom_painter(const std::string& id)const;
     App& keybind(std::string id,std::string caption,std::string state,std::string action);
     App& theme(Theme theme);
     App& bind_theme(std::string state,Theme light=Theme::light(),Theme dark=Theme{});
@@ -107,6 +111,7 @@ private:
     Session session_,agent_;
     std::vector<Widget> widgets_;
     std::map<std::string,std::map<std::string,Parameter>> action_parameters_;
+    std::map<std::string,CustomPainter> custom_painters_;
     std::vector<std::string> parents_;
     Theme theme_,light_theme_=Theme::light(),dark_theme_;
     std::string theme_state_;

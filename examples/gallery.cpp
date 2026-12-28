@@ -1,4 +1,6 @@
 #include "brow/app.hpp"
+#include "brow/ui.hpp"
+#include <cmath>
 #include <string>
 using namespace brow;
 int main(int argc,char** argv){
@@ -56,6 +58,13 @@ int main(int argc,char** argv){
           .end()
           .begin(WidgetKind::Card,"chart.card","Chart")
              .data(WidgetKind::Chart,"chart","Sample values","chart")
+             .custom("signal.preview","Custom signal preview",100,[](Canvas& c,Rect r,const State& state,const Theme& theme){
+                 auto rgb=[](unsigned n){return Color{static_cast<unsigned char>(n>>16),static_cast<unsigned char>(n>>8),static_cast<unsigned char>(n)};};
+                 float amplitude=state.at("volume").asFloat()/100.f;
+                 c.line(r.x,r.y+r.h/2,r.x+r.w,r.y+r.h/2,rgb(theme.border));
+                 float x=r.x,y=r.y+r.h/2;
+                 for(int i=1;i<=48;++i){float nx=r.x+r.w*i/48.f,ny=r.y+r.h/2+std::sin(i*0.43f)*r.h*0.42f*amplitude;c.stroke(x,y,nx,ny,1.6f,rgb(theme.accent));x=nx;y=ny;}
+             },"volume")
              .data(WidgetKind::Tree,"tree","Tree (read only)","tree")
           .end()
           .begin(WidgetKind::Card,"table.card","Data")

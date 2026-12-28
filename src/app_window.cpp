@@ -247,6 +247,12 @@ struct Window {
                 if(k!=WidgetKind::Row&&k!=WidgetKind::Column&&k!=WidgetKind::Grid&&k!=WidgetKind::Toolbar){
                     c.outline(r,t().radius,border,surface);float pad=w.layout.padding>=0?w.layout.padding:t().padding;c.text(r.x+pad,r.y+pad,w.label,t().font,ink,true);
                 }
+            }else if(k==WidgetKind::Custom){
+                c.outline(r,t().radius,border,surface);c.text(r.x+10,r.y+6,w.label,t().font,ink,true);
+                Rect area{r.x+10,r.y+t().font+14,std::max(0.f,r.w-20),std::max(0.f,r.h-t().font-24)};
+                c.clip(intersect(clip,area));
+                if(area.w>0&&area.h>0)try{if(auto* painter=app.custom_painter(w.id))(*painter)(c,area,app.kernel().state(),t());}
+                catch(const std::exception&){c.clip(clip);c.text(r.x+10,area.y,"Custom painter failed",13,color(t().danger));}
             }else if(k==WidgetKind::Icon){c.text(r.x+8,r.y+6,w.asset,t().font+4,accent,true);c.text(r.x+42,r.y+10,w.label,t().font,ink);}
             else if(k==WidgetKind::Image){c.text(r.x+8,r.y+4,w.label,t().font,ink);if(!c.image({r.x+8,r.y+27,std::max(1.f,r.w-16),std::max(1.f,r.h-35)},w.asset))c.text(r.x+8,r.y+32,"Image unavailable",13,muted);}
             else if(k==WidgetKind::Separator)c.line(r.x,r.y+r.h/2,r.x+r.w,r.y+r.h/2,border);
@@ -526,13 +532,14 @@ int widget_input_smoke_test(){
 
 int run(App& app,int argc,char** argv){
     try{
-        bool agent=false,list_backends=false,show_stats=false;Backend backend=Backend::Auto;unsigned frames=0;std::string screenshot_path;
+        bool agent=false,list_backends=false,show_stats=false,no_vsync=false;Backend backend=Backend::Auto;unsigned frames=0;std::string screenshot_path;
         for(int i=1;i<argc;++i){std::string arg=argv[i];
-            if(arg=="--help"){std::cout<<"Usage: application [--backend auto|vulkan|direct3d12|metal|software|legacy] [--theme FILE.json] [--high-contrast] [--reduce-motion] [--render-stats] [--frames N]\n       application --agent | --screenshot FILE.bmp | --list-backends\n";return 0;}
+            if(arg=="--help"){std::cout<<"Usage: application [--backend auto|vulkan|direct3d12|metal|software|legacy] [--theme FILE.json] [--high-contrast] [--reduce-motion] [--render-stats] [--frames N] [--no-vsync]\n       application --agent | --screenshot FILE.bmp | --list-backends\n";return 0;}
             else if(arg=="--agent"&&!agent)agent=true;
             else if(arg=="--backend"&&i+1<argc)backend=parse_backend(argv[++i]);
             else if(arg=="--list-backends")list_backends=true;
             else if(arg=="--render-stats")show_stats=true;
+            else if(arg=="--no-vsync")no_vsync=true;
             else if(arg=="--reduce-motion")app.reduce_motion(true);
             else if(arg=="--high-contrast")app.theme(Theme::high_contrast());
             else if(arg=="--frames"&&i+1<argc){std::string number=argv[++i];std::size_t used=0;auto n=std::stoul(number,&used);if(used!=number.size()||n==0||n>10000)throw std::invalid_argument("invalid frame limit");frames=static_cast<unsigned>(n);}
@@ -566,17 +573,20 @@ int run(App& app,int argc,char** argv){
         try{
             if(screenshot){surface=SDL_CreateSurface(width,height,SDL_PIXELFORMAT_RGBA32);if(surface)renderer=SDL_CreateSoftwareRenderer(surface);}
             else {window=SDL_CreateWindow(app.title().c_str(),width,height,SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY);
-                if(window){renderer=create_renderer(window,backend);SDL_SetWindowMinimumSize(window,480,320);if(renderer)vsync=SDL_SetRenderVSync(renderer,1);}
+                if(window){renderer=create_renderer(window,backend);SDL_SetWindowMinimumSize(window,480,320);if(renderer){const bool set=SDL_SetRenderVSync(renderer,no_vsync?0:1);vsync=!no_vsync&&set;}}
             }
             if(!renderer)throw std::runtime_error(SDL_GetError());
-            if(show_stats){auto info=renderer_info(renderer);std::cout<<"Renderer: "<<info.renderer<<" GPU: "<<info.gpu_driver<<" Custom shaders: "<<info.custom_shaders<<std::endl;}
+            if(show_stats){auto info=renderer_info(renderer);std::cout<<"Renderer: "<<info.renderer<<" GPU: "<<info.gpu_driver<<" Custom shaders: "<<info.custom_shaders<<" VSync: "<<vsync<<std::endl;}
             if(!SDL_SetRenderLogicalPresentation(renderer,width,height,SDL_LOGICAL_PRESENTATION_LETTERBOX))throw std::runtime_error(SDL_GetError());
             Canvas c(renderer);c.sync_pixel_scale(width,height);Window ui(app,window,width,height);ui.canvas=&c;
             std::unique_ptr<NativeAccessibility> accessibility;
             try{accessibility=attach_accessibility(window,[&](std::size_t id,AccessibleAction a,std::string_view value){return ui.accessible(id,a,value);});}
             catch(const std::exception& e){std::cerr<<"Accessibility bridge: "<<e.what()<<'\n';}
             if(show_stats)std::cout<<"Native accessibility: "<<(accessibility?"active":"unavailable")<<std::endl;
-            auto draw=[&]{ui.draw(c);if(accessibility)accessibility->update(accessibility_snapshot(app,ui.scrolling,ui.focus,ui.width,ui.height));SDL_RenderPresent(renderer);};
+            std::vector<double> timings;
+            auto draw=[&]{auto start=SDL_GetPerformanceCounter();ui.draw(c);if(accessibility)accessibility->update(accessibility_snapshot(app,ui.scrolling,ui.focus,ui.width,ui.height));if(!SDL_RenderPresent(renderer))throw std::runtime_error(SDL_GetError());
+                if(show_stats&&frames)timings.push_back(1000.*(SDL_GetPerformanceCounter()-start)/SDL_GetPerformanceFrequency());
+            };
             ui.advance(false);draw();
             if(screenshot){if(!SDL_SaveBMP(surface,screenshot_path.c_str()))throw std::runtime_error(SDL_GetError());}
             else{
@@ -604,6 +614,10 @@ int run(App& app,int argc,char** argv){
                 }
             }
             if(show_stats){auto st=c.stats();std::cout<<"Glyph uploads: "<<st.glyph_uploads<<" batches: "<<st.glyph_batches<<" atlas pages: "<<st.atlas_pages<<" geometry: "<<st.geometry_calls<<std::endl;}
+            if(!timings.empty()){
+                std::sort(timings.begin(),timings.end());double total=0;for(double ms:timings)total+=ms;
+                std::cout<<"Draw+present wall time (ms): mean "<<total/timings.size()<<" p50 "<<timings[timings.size()/2]<<" p95 "<<timings[static_cast<std::size_t>((timings.size()-1)*0.95)]<<" (includes startup, no GPU timestamp queries)\n";
+            }
         }catch(const std::exception& e){std::cerr<<e.what()<<'\n';rc=1;}
         if(renderer)SDL_DestroyRenderer(renderer);
         if(surface)SDL_DestroySurface(surface);

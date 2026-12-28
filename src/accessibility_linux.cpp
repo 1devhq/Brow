@@ -65,7 +65,7 @@ Role role(WidgetKind k){
     case WidgetKind::Menu:return {ATSPI_ROLE_MENU,"menu"};
     case WidgetKind::Label:return {ATSPI_ROLE_LABEL,"label"};
     case WidgetKind::Separator:return {ATSPI_ROLE_SEPARATOR,"separator"};
-    case WidgetKind::Image:case WidgetKind::Chart:case WidgetKind::Icon:return {ATSPI_ROLE_IMAGE,"image"};
+    case WidgetKind::Custom:case WidgetKind::Image:case WidgetKind::Chart:case WidgetKind::Icon:return {ATSPI_ROLE_IMAGE,"image"};
     default:return {ATSPI_ROLE_PANEL,"panel"};
     }
 }

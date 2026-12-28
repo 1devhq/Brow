@@ -16,7 +16,7 @@ const char* role(WidgetKind k){
     case WidgetKind::Tabs:return "tablist";case WidgetKind::Progress:return "progressbar";
     case WidgetKind::List:return "list";case WidgetKind::Table:return "table";
     case WidgetKind::Tree:return "tree";case WidgetKind::Chart:return "chart";
-    case WidgetKind::Separator:return "separator";case WidgetKind::Dialog:return "dialog";case WidgetKind::Icon:return "img";case WidgetKind::Image:return "img";case WidgetKind::Keybind:return "textbox";case WidgetKind::Toolbar:return "toolbar";
+    case WidgetKind::Separator:return "separator";case WidgetKind::Dialog:return "dialog";case WidgetKind::Icon:return "img";case WidgetKind::Image:case WidgetKind::Custom:return "img";case WidgetKind::Keybind:return "textbox";case WidgetKind::Toolbar:return "toolbar";
     case WidgetKind::Sidebar:return "navigation";case WidgetKind::Menu:return "menu";
     default:return "group";
     }
@@ -91,6 +91,12 @@ App& App::begin_if(WidgetKind kind,std::string id,std::string caption,std::strin
 App& App::end(){if(parents_.empty())throw std::logic_error("unmatched end");parents_.pop_back();return *this;}
 App& App::icon(std::string id,std::string caption,std::string glyph){Widget w{WidgetKind::Icon,std::move(id),std::move(caption),{}, {}};w.asset=std::move(glyph);return widget(std::move(w));}
 App& App::image(std::string id,std::string caption,std::string path,float height){Widget w{WidgetKind::Image,std::move(id),std::move(caption),{}, {}};w.asset=std::move(path);w.height=height;return widget(std::move(w));}
+App& App::custom(std::string id,std::string caption,float height,CustomPainter painter,std::string state){
+    if(!painter||height<24)throw std::invalid_argument("custom widget requires painter and height");
+    Widget w{WidgetKind::Custom,id,std::move(caption),std::move(state),{}};w.height=height;
+    widget(std::move(w));custom_painters_.emplace(std::move(id),std::move(painter));return *this;
+}
+const CustomPainter* App::custom_painter(const std::string& id)const{auto it=custom_painters_.find(id);return it==custom_painters_.end()?nullptr:&it->second;}
 App& App::keybind(std::string id,std::string caption,std::string state,std::string action){return widget({WidgetKind::Keybind,std::move(id),std::move(caption),std::move(state),std::move(action)});}
 App& App::theme(Theme t){t.validate();theme_state_.clear();theme_=t;if(force_reduced_)theme_.reduced_motion=true;return *this;}
 Theme Theme::high_contrast(){Theme t;t.background=0x050505;t.surface=0x101010;t.border=0xeeeeee;t.text=0xffffff;t.muted=0xd9d9d9;t.accent=0xffd900;t.danger=0xff8383;t.focus_width=3;t.radius=4;t.reduced_motion=true;return t;}
@@ -100,7 +106,7 @@ App& App::bind_theme(std::string state,Theme light,Theme dark){
     light.validate();dark.validate();theme_state_=std::move(state);light_theme_=light;dark_theme_=dark;update_theme(true);return *this;
 }
 void App::update_theme(bool system_dark){
-    if(!theme_state_.empty()){const auto& v=kernel_.state().at(theme_state_);const auto name=v.asString();theme_=(name=="Light"||(name!="Dark"&&!system_dark))?light_theme_:dark_theme_;}
+    if(!theme_state_.empty()){const auto& v=kernel_.state().at(theme_state_);const auto name=v.isString()?v.asString():"System";theme_=(name=="Light"||(name!="Dark"&&!system_dark))?light_theme_:dark_theme_;}
     if(force_reduced_)theme_.reduced_motion=true;
 }
 void App::reduce_motion(bool enabled){force_reduced_=enabled;theme_.reduced_motion=enabled;}
@@ -122,6 +128,7 @@ void App::seal(){
     if(sealed_)return;
     (void)layout_widgets(widgets_,kernel_.state(),{0,0,1000,760},theme_);
     if(!parents_.empty())throw std::logic_error("unclosed container");
+    for(const auto& w:widgets_)if(w.kind==WidgetKind::Custom&&!custom_painter(w.id))throw std::invalid_argument("missing custom painter");
     for(const auto& w:widgets_)if(!w.state.empty()){
         auto it=kernel_.state().find(w.state);
         if(it==kernel_.state().end()||!valid_value(w,it->second))throw std::invalid_argument("invalid widget state: "+w.id);

@@ -42,7 +42,7 @@ LONG role(WidgetKind k){
     case WidgetKind::Toolbar:return ROLE_SYSTEM_TOOLBAR;
     case WidgetKind::Menu:return ROLE_SYSTEM_MENUPOPUP;
     case WidgetKind::Dialog:return ROLE_SYSTEM_DIALOG;
-    case WidgetKind::Icon:case WidgetKind::Image:case WidgetKind::Chart:return ROLE_SYSTEM_GRAPHIC;
+    case WidgetKind::Custom:case WidgetKind::Icon:case WidgetKind::Image:case WidgetKind::Chart:return ROLE_SYSTEM_GRAPHIC;
     case WidgetKind::Separator:return ROLE_SYSTEM_SEPARATOR;
     case WidgetKind::Label:return ROLE_SYSTEM_STATICTEXT;
     default:return ROLE_SYSTEM_GROUPING;

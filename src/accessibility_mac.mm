@@ -27,7 +27,7 @@ NSString* ax_role(brow::WidgetKind k){
     case K::Tree:return NSAccessibilityOutlineRole;
     case K::Table:return NSAccessibilityTableRole;
     case K::Scroll:return NSAccessibilityScrollAreaRole;
-    case K::Image:case K::Icon:case K::Chart:return NSAccessibilityImageRole;
+    case K::Custom:case K::Image:case K::Icon:case K::Chart:return NSAccessibilityImageRole;
     case K::Toolbar:return NSAccessibilityToolbarRole;
     case K::Separator:return NSAccessibilitySplitterRole;
     case K::Label:return NSAccessibilityStaticTextRole;

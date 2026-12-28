@@ -45,6 +45,7 @@ jobs:
             build/brow-test.bmp
             build/brow-gallery.bmp
             build/brow-counter.bmp
+            build/brow-effects.bmp
 
   macos:
     runs-on: macos-latest

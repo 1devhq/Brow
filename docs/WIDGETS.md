@@ -231,3 +231,23 @@ verifies a native device and shader output, provided the corresponding
 driver and shader format are available. CI exercises Vulkan on Mesa's
 software Vulkan implementation, which validates the graphics API rather
 than physical-GPU throughput.
+
+### Custom painting and diagnostics
+
+Use `app.custom(id, caption, height, painter, optional_state_key)` to add a
+semantic graphic with a developer-defined Canvas painter to any nested layout.
+The painter receives a clipped logical rectangle, immutable state, and
+the current theme. The gallery's signal preview uses the volume state as
+an example. Custom painters are passive; use standard typed action controls
+for interaction. Prefer scoped Compositor operations over changing native
+renderer state yourself.
+
+Run `brow-effects --backend vulkan` (or direct3d12/metal) to explore GPU layer
+compositing and adjust the blur radius with the mouse or arrow keys. Its
+software screenshot path is exercised by CTest.
+
+`brow-gallery --backend direct3d12 --frames 1000 --render-stats --no-vsync`
+prints draw+present wall-time mean, p50 and p95 alongside renderer and
+atlas counters. Remove `--no-vsync` to test synchronized presentation.
+These timings include CPU draw submission and present waits (and startup),
+not isolated GPU timestamp queries or a guaranteed monitor FPS.

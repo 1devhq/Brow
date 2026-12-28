@@ -33,6 +33,9 @@ int main(){
     App themeApp("Theme");themeApp.state("theme","Light").bind_theme("theme");themeApp.update_theme(true);
     check(themeApp.theme().background==Theme::light().background,"live theme binding");
     themeApp.reduce_motion(true);themeApp.update_theme(false);check(themeApp.theme().reduced_motion,"reduced motion override");
+    App custom("Custom");custom.custom("preview","Signal",90,[](Canvas&,Rect,const State&,const Theme&){});custom.seal();
+    auto cl=layout_widgets(custom.widgets(),custom.kernel().state(),{0,0,300,200},custom.theme());
+    check(custom.custom_painter("preview")&&cl.placements.size()==1&&cl.placements[0].rect.h==90&&custom.snapshot()["nodes"][0]["role"]=="img","custom painter semantic layout");
     auto t=Theme::from_json(Theme::light().to_json());check(t.background==Theme::light().background&&t.font==16,"theme roundtrip");
     brow::Json j(::Json::objectValue);j["accent"]="#12ab34";j["row_height"]=30;
     t=Theme::from_json(j);check(t.accent==0x12ab34&&t.row_height==30,"custom colors and metrics");
