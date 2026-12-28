@@ -22,10 +22,10 @@ std::string display(const Json& v){return v.isString()?v.asString():encode(v);}
 bool text_widget(WidgetKind k){return k==WidgetKind::Text||k==WidgetKind::Multiline;}
 bool segmented(WidgetKind k){return k==WidgetKind::Radio||k==WidgetKind::Tabs;}
 bool numeric(WidgetKind k){return k==WidgetKind::Slider||k==WidgetKind::Number;}
-bool read_enabled(const Widget& w,const Json& snap){
-    if(!is_interactive(w.kind))return false;
-    for(const auto& a:snap["actions"])if(a["id"].asString()==w.action)return a["enabled"].asBool();
-    return false;
+Color contrasting(Color bg){
+    auto channel=[](float v){v/=255.f;return v<=0.04045f?v/12.92f:std::pow((v+0.055f)/1.055f,2.4f);};
+    float lum=0.2126f*channel(bg.r)+0.7152f*channel(bg.g)+0.0722f*channel(bg.b);
+    return lum>0.179f?Color{13,17,22}:Color{255,255,255};
 }
 void draw_checkbox(Canvas& c,Rect box,bool checked,bool enabled,const Theme& t){
     const auto accent=color(t.accent),surface=color(t.surface),border=color(t.border),bg=color(t.background);
@@ -44,16 +44,16 @@ struct Window {
     App& app; SDL_Window* window; int width,height;
     float mx=-1,my=-1;
     ScrollState scrolling;
-    std::size_t focus=none,pressed=none,editing=none,popup=none,popup_first=0,cursor=0,capturing=none;
-    std::string draft,error,composition;bool selected=false;
+    std::size_t focus=none,pressed=none,editing=none,popup=none,popup_first=0,popup_choice=0,capturing=none;
+    std::size_t drag_scroll=none,previous_modal_focus=none;bool dragging_scroll=false,modal_active=false;float drag_origin=0,drag_value=0,saved_root_scroll=0;
+    std::string error,composition;TextBuffer editor;Canvas* canvas=nullptr;std::size_t visual_text_start=0;
     std::uint64_t edit_revision=0;
-    std::vector<Motion> hover;
+    std::vector<Motion> hover,press_motion;
     std::vector<Tween> visual;
     WidgetLayout layout;
-    std::vector<bool> laid_out;
-    std::vector<Rect> geometry;
-    Json snap;
-    explicit Window(App& a,SDL_Window* w,int x,int y):app(a),window(w),width(x),height(y),hover(a.widgets().size()),visual(a.widgets().size()){refresh();for(std::size_t i=0;i<visual.size();++i)visual[i].retarget(visual_target(i),0);}
+    std::vector<bool> laid_out,enabled_cache;
+    Json snap,layout_key;int last_width=-1,last_height=-1;
+    explicit Window(App& a,SDL_Window* w,int x,int y):app(a),window(w),width(x),height(y),hover(a.widgets().size()),press_motion(a.widgets().size()),visual(a.widgets().size()){refresh();for(std::size_t i=0;i<visual.size();++i)visual[i].retarget(visual_target(i),0);}
     const Theme& t()const{return app.theme();}
     const Widget& widget(std::size_t i)const{return app.widgets()[i];}
     const Json& value(const Widget& w)const{return app.kernel().state().at(w.state);}
@@ -65,24 +65,52 @@ struct Window {
         if(w.kind==WidgetKind::Slider||w.kind==WidgetKind::Progress)return std::clamp(static_cast<float>((value(w).asDouble()-w.minimum)/(static_cast<double>(w.maximum)-w.minimum)),0.f,1.f);
         return 0;
     }
-    void refresh(){snap=app.snapshot();layout=layout_widgets(app.widgets(),app.kernel().state(),viewport(),t());scrolling.sync(layout,app.widgets().size(),viewport());laid_out.assign(app.widgets().size(),false);geometry.assign(app.widgets().size(),{});for(auto p:layout.placements){laid_out[p.widget]=true;geometry[p.widget]=p.rect;}if(focus!=none&&!laid_out[focus])focus=none;if(popup!=none&&!laid_out[popup])popup=none;if(pressed!=none&&!laid_out[pressed])pressed=none;if(capturing!=none&&!laid_out[capturing])capturing=none;if(editing!=none&&!laid_out[editing]){editing=none;selected=false;composition.clear();if(window)SDL_StopTextInput(window);}for(std::size_t i=0;i<visual.size();++i){float v=visual_target(i);if(v!=visual[i].target)visual[i].retarget(v,t().reduced_motion||(pressed==i&&widget(i).kind==WidgetKind::Slider)?0:t().motion);}}
-    Rect rect(std::size_t i)const{if(i>=geometry.size()||!laid_out[i])return {};return scrolling.rect(i);}
-    bool enabled(std::size_t i)const{return i<app.widgets().size()&&laid_out[i]&&read_enabled(widget(i),snap);}
+    void refresh(){
+        app.update_theme(!window||SDL_GetSystemTheme()!=SDL_SYSTEM_THEME_LIGHT);
+        snap=app.snapshot();Json key(::Json::arrayValue);key.append(t().to_json());
+        // Only layout-affecting state belongs in the cache key. Slider changes,
+        // text edits, and value-only updates no longer reflow the whole tree.
+        for(const auto& w:app.widgets()){
+            if(!w.visible_key.empty()){auto it=app.kernel().state().find(w.visible_key);key.append(it!=app.kernel().state().end()&&it->second==w.visible_value);}
+            if(w.kind==WidgetKind::List||w.kind==WidgetKind::Table||w.kind==WidgetKind::Tree)key.append(app.kernel().state().at(w.state).size());
+        }
+        if(key!=layout_key||last_width!=width||last_height!=height){
+            layout=layout_widgets(app.widgets(),app.kernel().state(),viewport(),t());
+            bool new_modal=std::any_of(layout.placements.begin(),layout.placements.end(),[&](auto p){return widget(p.widget).kind==WidgetKind::Dialog;});
+            if(new_modal&&!modal_active){saved_root_scroll=scrolling.root_offset();previous_modal_focus=focus;}
+            scrolling.sync(layout,app.widgets().size(),viewport());
+            if(new_modal&&!modal_active){scrolling.jump(none,0);focus=none;}
+            else if(!new_modal&&modal_active){scrolling.jump(none,saved_root_scroll);focus=previous_modal_focus;}
+            modal_active=new_modal;
+            laid_out.assign(app.widgets().size(),false);for(auto p:layout.placements)laid_out[p.widget]=true;
+            layout_key=std::move(key);last_width=width;last_height=height;
+        }
+        std::map<std::string,bool> enabled_actions;for(const auto& a:snap["actions"])enabled_actions[a["id"].asString()]=a["enabled"].asBool();
+        enabled_cache.assign(app.widgets().size(),false);for(std::size_t i=0;i<enabled_cache.size();++i)enabled_cache[i]=laid_out[i]&&is_interactive(widget(i).kind)&&enabled_actions[widget(i).action];
+        if(focus!=none&&!enabled(focus))focus=none;
+        if(modal_active&&focus==none){for(std::size_t i=0;i<enabled_cache.size();++i)if(enabled(i)){focus=i;ensure_visible(i);break;}}
+        if(popup!=none&&!enabled(popup))popup=none;
+        if(pressed!=none&&!enabled(pressed))pressed=none;
+        if(capturing!=none&&!enabled(capturing))capturing=none;
+        if(editing!=none&&!enabled(editing)){editing=none;composition.clear();if(window)SDL_StopTextInput(window);}
+        for(std::size_t i=0;i<visual.size();++i){float v=visual_target(i);if(v!=visual[i].target)visual[i].retarget(v,t().reduced_motion||(pressed==i&&widget(i).kind==WidgetKind::Slider)?0:t().motion);}
+    }
+    Rect rect(std::size_t i)const{return scrolling.rect(i);}
+    bool enabled(std::size_t i)const{return i<enabled_cache.size()&&enabled_cache[i];}
     void ensure_visible(std::size_t i){scrolling.ensure_visible(i);}
     void result(const Json& j){error=j["ok"].asBool()?"":j["error"]["message"].asString();refresh();}
     void set(std::size_t i,Json v){result(app.input(widget(i).id,std::move(v),app.kernel().revision()));}
     void toggle(std::size_t i){result(app.activate(widget(i).id));}
     bool close_edit(bool commit){
         if(editing==none)return true;
-        if(commit){auto j=app.input(widget(editing).id,draft,edit_revision);result(j);if(!j["ok"].asBool())return false;}
-        editing=none;selected=false;composition.clear();if(window)SDL_StopTextInput(window);return true;
+        if(commit&&editor.text()!=value(widget(editing)).asString()){auto j=app.input(widget(editing).id,editor.text(),edit_revision);result(j);if(!j["ok"].asBool())return false;}
+        editing=none;composition.clear();if(window)SDL_StopTextInput(window);return true;
     }
-    void start_edit(std::size_t i){if(editing==i)return;if(!close_edit(true))return;editing=i;draft=value(widget(i)).asString();cursor=draft.size();selected=false;edit_revision=app.kernel().revision();if(window)SDL_StartTextInput(window);}
+    void start_edit(std::size_t i){if(editing==i)return;if(!close_edit(true))return;editing=i;editor.reset(value(widget(i)).asString());visual_text_start=0;edit_revision=app.kernel().revision();if(window)SDL_StartTextInput(window);}
     void insert(std::string_view s){
         if(editing==none)return;
         std::string clean;for(unsigned char c:s){if(c>=32&&c!=127)clean+=static_cast<char>(c);else if(widget(editing).kind==WidgetKind::Multiline&&(c=='\n'||c=='\t'))clean+=static_cast<char>(c);}
-        if(selected){draft.clear();cursor=0;selected=false;}
-        if(draft.size()+clean.size()<=16384){draft.insert(cursor,clean);cursor+=clean.size();}
+        editor.insert(clean);
     }
     void advance(bool backwards){
         popup=none;capturing=none;if(!close_edit(true))return;auto n=app.widgets().size();if(!n)return;
@@ -100,16 +128,55 @@ struct Window {
         double f=std::clamp((x-r.x-12)/std::max(1.f,r.w-24),0.f,1.f);
         long long span=static_cast<long long>(w.maximum)-w.minimum;
         long long val=f>=1?w.maximum:std::min<long long>(w.maximum,static_cast<long long>(w.minimum)+std::llround(f*span/w.step)*w.step);
-        set(i,static_cast<int>(val));
+        if(value(w).asInt()!=val)set(i,static_cast<int>(val));
     }
     void choose(std::size_t i,int delta){
         const auto& w=widget(i);auto it=std::find(w.options.begin(),w.options.end(),value(w).asString());
         int n=static_cast<int>(w.options.size()), index=it==w.options.end()?0:static_cast<int>(it-w.options.begin());
         set(i,w.options[static_cast<std::size_t>((index+n+delta)%n)]);
     }
+    float popup_row()const{return std::max({29.f,t().row_height,float(t().font+10)});}
+    std::size_t popup_rows()const{return static_cast<std::size_t>(std::clamp(std::floor(viewport().h/popup_row()),1.f,8.f));}
     Rect popup_box()const{
-        auto r=rect(popup);float h=std::max(29.f,t().row_height)*static_cast<float>(std::min<std::size_t>(8,widget(popup).options.size()));
-        float y=std::clamp(r.y+r.h,60.f,std::max(60.f,height-36.f-h));return {r.x,y,r.w,h};
+        auto r=rect(popup);float h=popup_row()*static_cast<float>(std::min(popup_rows(),widget(popup).options.size()));
+        auto v=viewport();float y=r.y+r.h+h<=v.y+v.h?r.y+r.h:std::max(v.y,r.y-h);
+        return {r.x,std::clamp(y,v.y,std::max(v.y,v.y+v.h-h)),r.w,h};
+    }
+    void open_popup(std::size_t i){
+        popup=i;const auto& opts=widget(i).options;auto found=std::find(opts.begin(),opts.end(),value(widget(i)).asString());
+        popup_choice=found==opts.end()?0:static_cast<std::size_t>(found-opts.begin());
+        popup_first=popup_choice>=popup_rows()?popup_choice-popup_rows()+1:0;
+    }
+    void popup_move(int delta){
+        auto n=widget(popup).options.size();popup_choice=static_cast<std::size_t>(std::clamp(static_cast<long long>(popup_choice)+delta,0ll,static_cast<long long>(n-1)));
+        if(popup_choice<popup_first)popup_first=popup_choice;
+        else if(popup_choice>=popup_first+popup_rows())popup_first=popup_choice-popup_rows()+1;
+    }
+    void select_popup(){auto p=popup;auto choice=popup_choice;popup=none;set(p,widget(p).options[choice]);}
+    struct Bar{Rect track,thumb;float max;std::size_t id;};
+    Bar bar(std::size_t id)const{
+        auto v=viewport();float max=scrolling.root_maximum(),pos=scrolling.root_offset();
+        if(id!=none){v=scrolling.view(id);max=scrolling.maximum(id);pos=scrolling.position(id);}
+        Rect track{id==none?float(width-12):v.x+v.w-7,v.y,id==none?8.f:7.f,v.h};
+        float h=v.h<=0?0:std::min(v.h,std::max(16.f,v.h*v.h/(v.h+max)));
+        return {track,{track.x+1,track.y+(max>0?(v.h-h)*pos/max:0),track.w-2,h},max,id};
+    }
+    bool start_scroll_drag(float x,float y){
+        auto start=[&](Bar b,Rect clip){
+            auto hitbox=intersect({b.track.x-4,b.track.y,b.track.w+8,b.track.h},clip);
+            if(b.max<=0||hitbox.w<=0||hitbox.h<=0||!hitbox.contains(x,y))return false;
+            float gap=b.track.h-b.thumb.h;
+            if(gap<=0)return false;
+            dragging_scroll=true;drag_scroll=b.id;drag_origin=y;
+            if(y<b.thumb.y||y>b.thumb.y+b.thumb.h){float fraction=(y-b.track.y-b.thumb.h/2)/gap;scrolling.jump(b.id,fraction*b.max);}
+            drag_value=b.id==none?scrolling.root_offset():scrolling.position(b.id);return true;
+        };
+        if(start(bar(none),{float(width-16),viewport().y,16,viewport().h}))return true;
+        for(auto it=layout.scroll_regions.begin();it!=layout.scroll_regions.end();++it)if(start(bar(it->widget),scrolling.region_clip(it->widget)))return true;
+        return false;
+    }
+    void drag_bar(float y){
+        auto b=bar(drag_scroll);float span=b.track.h-b.thumb.h;if(span>0)scrolling.jump(drag_scroll,drag_value+(y-drag_origin)*b.max/span);
     }
     void activate(std::size_t i,float x){
         const auto& w=widget(i);
@@ -118,7 +185,7 @@ struct Window {
         case WidgetKind::Keybind:capturing=i;break;
         case WidgetKind::Slider:slider(i,x);break;
         case WidgetKind::Number:change_number(i,x<rect(i).x+rect(i).w/2?-1:1);break;
-        case WidgetKind::Select:popup=i;popup_first=0;break;
+        case WidgetKind::Select:open_popup(i);break;
         case WidgetKind::Radio:case WidgetKind::Tabs:{
             auto r=rect(i);auto f=std::clamp((x-r.x)/std::max(1.f,r.w),0.f,0.999999f);
             set(i,w.options[static_cast<std::size_t>(f*w.options.size())]);break;}
@@ -133,7 +200,7 @@ struct Window {
     bool animate(float dt){
         bool changed=scrolling.animate(dt,t().motion,t().reduced_motion);auto hot=hit(mx,my);
         for(auto& a:visual){changed|=a.advance(dt,t().reduced_motion);changed|=a.active();}
-        for(std::size_t i=0;i<hover.size();++i){float target=i==hot?1.f:0.f;changed|=hover[i].advance(target,dt,t().motion,t().reduced_motion);changed|=hover[i].value!=target;}
+        for(std::size_t i=0;i<hover.size();++i){float target=i==hot?1.f:0.f;changed|=hover[i].advance(target,dt,t().motion,t().reduced_motion);changed|=hover[i].value!=target;float down=i==pressed?1.f:0.f;changed|=press_motion[i].advance(down,dt,t().motion*0.55f,t().reduced_motion);changed|=press_motion[i].value!=down;}
         return changed;
     }
     void paint_data(Canvas& c,const Widget& w,Rect r,Rect v){
@@ -150,7 +217,7 @@ struct Window {
             }
             return;
         }
-        const float header=t().font+18.f,rowh=t().row_height;
+        const float header=t().font+18.f,rowh=std::max(t().row_height,float(t().font+6));
         unsigned first=static_cast<unsigned>(std::max(0.f,std::floor((v.y-r.y-header)/rowh)));
         unsigned last=std::min({a.size(),100000u,first+static_cast<unsigned>(v.h/rowh+3)});
         for(unsigned i=first;i<last;++i){
@@ -185,9 +252,15 @@ struct Window {
             else if(k==WidgetKind::Separator)c.line(r.x,r.y+r.h/2,r.x+r.w,r.y+r.h/2,border);
             else if(k==WidgetKind::List||k==WidgetKind::Table||k==WidgetKind::Tree||k==WidgetKind::Chart){c.rounded(r,t().radius,surface);paint_data(c,w,r,clip);}
             else{
-                bool on=enabled(i);auto fill=mix(surface,accent,hover[i].value*0.11f);
-                c.outline(r,t().radius,i==focus&&on?accent:border,fill,i==focus&&on?t().focus_width:1);
-                auto fg=(!on&&is_interactive(k))?muted:ink;
+                bool on=enabled(i);auto fill=mix(surface,accent,hover[i].value*0.11f+press_motion[i].value*0.13f);
+                auto fg=(!on&&is_interactive(k))?muted:ink,edge=border;
+                if(k==WidgetKind::Button){
+                    if(on&&(w.variant==Variant::Primary||w.variant==Variant::Danger)){
+                        auto base=w.variant==Variant::Danger?color(t().danger):accent;
+                        fill=mix(base,bg,press_motion[i].value*0.18f);fg=contrasting(fill);edge=fill;
+                    }else if(w.variant==Variant::Quiet){fill=mix(bg,surface,hover[i].value+press_motion[i].value);edge=fill;}
+                }
+                c.outline(r,t().radius,i==focus&&on?accent:edge,fill,i==focus&&on?t().focus_width:1);
                 if(k==WidgetKind::Toggle||k==WidgetKind::Checkbox){
                     const bool checked=value(w).asBool();
                     const float size=22.f,controlWidth=k==WidgetKind::Checkbox?size:38.f;
@@ -211,15 +284,25 @@ struct Window {
                     c.clip(clip);c.text(r.x+6,r.y+2,w.label,std::max(8,t().font-4),muted);
                 }else if(text_widget(k)){
                     c.text(r.x+10,r.y+3,w.label,std::max(8,t().font-3),muted);
-                    std::string str=editing==i?draft:value(w).asString();
-                    if(editing==i&&selected)c.rect({r.x+7,r.y+20,r.w-14,r.h-23},mix(surface,accent,0.3f));
+                    std::string str=editing==i?editor.text():value(w).asString();
+                    const auto cursor=editor.cursor();
                     std::size_t start=0;float y=r.y+20;
                     // Show caret-containing line, clipping long lines horizontally.
                     if(editing==i&&k==WidgetKind::Text){auto boundaries=grapheme_boundaries(std::string_view(str).substr(0,cursor));std::size_t lo=0,hi=boundaries.size()-1;
                         while(lo<hi){auto mid=(lo+hi)/2;auto at=boundaries[mid];if(c.measure(std::string_view(str).substr(at,cursor-at),t().font)>r.w-22)lo=mid+1;else hi=mid;}
                         start=boundaries[lo];}
+                    if(editing==i&&k==WidgetKind::Multiline){
+                        auto line=static_cast<std::size_t>(std::count(str.begin(),str.begin()+static_cast<std::ptrdiff_t>(cursor),'\n'));
+                        auto visible=static_cast<std::size_t>(std::max(1.f,std::floor((r.h-20)/(t().font+4))));
+                        if(line>=visible){for(std::size_t j=0;j<line-visible+1;++j){auto next=str.find('\n',start);if(next==std::string::npos)break;start=next+1;}}
+                    }
+                    if(editing==i)visual_text_start=start;
                     do{
                         auto end=str.find('\n',start);if(end==std::string::npos)end=str.size();
+                        if(editing==i&&editor.has_selection()){
+                            auto [a,b]=editor.selection();auto l=std::max(a,start),rr=std::min(b,end);
+                            if(l<rr){float x1=c.measure(std::string_view(str).substr(start,l-start),t().font),x2=c.measure(std::string_view(str).substr(start,rr-start),t().font);c.rect({r.x+10+x1,y,std::max(1.f,x2-x1),float(t().font+3)},mix(surface,accent,0.38f));}
+                        }
                         c.text(r.x+10,y,std::string_view(str).substr(start,end-start),t().font,fg);
                         if(editing==i&&cursor>=start&&cursor<=end){
                             float xx=r.x+10+c.measure(std::string_view(str).substr(start,cursor-start),t().font);
@@ -236,18 +319,23 @@ struct Window {
                     if(k==WidgetKind::Number)label="-   "+label+"   +";
                     if(k==WidgetKind::Select)label+="  v";
                     if(k==WidgetKind::Keybind&&capturing==i)label=w.label+": press a key (Esc cancels)";
-                    c.text(r.x+10,r.y+(r.h-t().font)*0.5f-1,label,t().font,fg,k==WidgetKind::Button);
+                    float x=k==WidgetKind::Button?std::max(r.x+8,r.x+(r.w-c.measure(label,t().font,true))*0.5f):r.x+10;
+                    c.text(x,r.y+(r.h-t().font)*0.5f-1,label,t().font,fg,k==WidgetKind::Button);
                 }
             }
             c.reset_clip();
         }
         for(const auto& reg:layout.scroll_regions){
-            float max=scrolling.maximum(reg.widget);auto inner=scrolling.view(reg.widget),clip=scrolling.region_clip(reg.widget);
-            if(max>0&&clip.w>0&&clip.h>0){c.clip(clip);float h=std::min(inner.h,std::max(12.f,inner.h*inner.h/reg.content_height));c.rounded({inner.x+inner.w-4,inner.y+(inner.h-h)*scrolling.position(reg.widget)/max,3,h},1.5f,accent);c.reset_clip();}
+            auto b=bar(reg.widget);auto clip=scrolling.region_clip(reg.widget);
+            if(b.max>0&&clip.w>0&&clip.h>0){c.clip(clip);c.rounded(b.track,3,mix(bg,border,0.3f));c.rounded(b.thumb,3,mix(border,accent,0.6f));c.reset_clip();}
         }
-        if(max_scroll()>0){float h=std::max(18.f,v.h*v.h/layout.height);c.rounded({width-9.f,v.y+(v.h-h)*scrolling.root_offset()/max_scroll(),4,h},2,accent);}
-        if(popup!=none){auto box=popup_box();c.outline(box,4,accent,bg);auto& w=widget(popup);
-            for(std::size_t j=0;j<8&&popup_first+j<w.options.size();++j){Rect r{box.x,box.y+std::max(29.f,t().row_height)*j,box.w,std::max(29.f,t().row_height)};auto& option=w.options[popup_first+j];c.clip(r);if(r.contains(mx,my))c.rect(r,surface);c.text(r.x+8,r.y+5,option,t().font,option==value(w).asString()?accent:ink);c.reset_clip();}
+        if(max_scroll()>0){auto b=bar(none);c.rounded(b.track,4,mix(bg,border,0.3f));c.rounded(b.thumb,4,mix(border,accent,0.7f));}
+        if(popup!=none){auto box=popup_box();c.outline(box,t().radius,accent,bg);auto& w=widget(popup);
+            for(std::size_t j=0;j<popup_rows()&&popup_first+j<w.options.size();++j){
+                Rect r{box.x,box.y+popup_row()*j,box.w,popup_row()};auto& option=w.options[popup_first+j];c.clip(r);
+                if(popup_first+j==popup_choice||r.contains(mx,my))c.rounded({r.x+3,r.y+2,r.w-6,r.h-4},4,surface);
+                c.text(r.x+10,r.y+(r.h-t().font)*0.5f-1,option,t().font,option==value(w).asString()?accent:ink);c.reset_clip();
+            }
         }else{
             auto i=hit(mx,my);if(i!=none&&!widget(i).tooltip.empty()){
                 auto tip=widget(i).tooltip;c.clip({16,height-33.f,width-32.f,31});c.text(16,height-30.f,tip,13,muted);c.reset_clip();return;
@@ -255,11 +343,24 @@ struct Window {
         }
         c.clip({16,height-33.f,width-32.f,31});c.text(16,height-30.f,error.empty()?"Revision "+std::to_string(app.kernel().revision()):error,13,error.empty()?muted:color(t().danger));c.reset_clip();
     }
+    void mouse_caret(float x,float y,bool extend){
+        if(editing==none||!canvas)return;
+        const auto& str=editor.text();auto r=rect(editing);std::size_t start=std::min(visual_text_start,str.size());
+        if(widget(editing).kind==WidgetKind::Multiline){
+            auto row=static_cast<int>(std::max(0.f,(y-r.y-20)/(t().font+4)));
+            for(int j=0;j<row;++j){auto p=str.find('\n',start);if(p==std::string::npos)break;start=p+1;}
+        }
+        auto end=str.find('\n',start);if(end==std::string::npos)end=str.size();
+        auto line=std::string_view(str).substr(start,end-start);auto bs=grapheme_boundaries(line);
+        std::size_t lo=0,hi=bs.size()-1;float local=std::max(0.f,x-r.x-10);
+        while(lo<hi){auto mid=(lo+hi)/2;float a=canvas->measure(line.substr(0,bs[mid]),t().font),b=canvas->measure(line.substr(0,bs[mid+1]),t().font);if(local>(a+b)*0.5f)lo=mid+1;else hi=mid;}
+        editor.move(start+bs[lo],extend);
+    }
     bool accessible(std::size_t id,AccessibleAction action,std::string_view argument){
         if(id==0||!enabled(id-1))return false;
         auto i=id-1;const auto& w=widget(i);
         if(!close_edit(true))return false;
-        focus=i;ensure_visible(i);
+        error.clear();focus=i;ensure_visible(i);
         switch(action){
         case AccessibleAction::Focus:break;
         case AccessibleAction::Activate:
@@ -281,23 +382,30 @@ struct Window {
         return error.empty();
     }
     bool event(SDL_Event& e){
-        if(e.type==SDL_EVENT_MOUSE_MOTION){mx=e.motion.x;my=e.motion.y;if(pressed!=none&&widget(pressed).kind==WidgetKind::Slider&&enabled(pressed))slider(pressed,mx);return true;}
-        if(e.type==SDL_EVENT_MOUSE_WHEEL){mx=e.wheel.mouse_x;my=e.wheel.mouse_y;const float wy=e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED?-e.wheel.y:e.wheel.y;if(popup!=none){auto n=widget(popup).options.size();auto max=n>8?n-8:0;auto offset=static_cast<long long>(popup_first)-(wy>0?1:-1);popup_first=static_cast<std::size_t>(std::clamp(offset,0ll,static_cast<long long>(max)));}else scrolling.wheel(mx,my,-wy*48.f);return true;}
+        if(e.type==SDL_EVENT_MOUSE_MOTION){mx=e.motion.x;my=e.motion.y;if(dragging_scroll){drag_bar(my);return true;}if(pressed!=none&&widget(pressed).kind==WidgetKind::Slider&&enabled(pressed))slider(pressed,mx);else if(pressed!=none&&pressed==editing)mouse_caret(mx,my,true);return true;}
+        if(e.type==SDL_EVENT_MOUSE_WHEEL){mx=e.wheel.mouse_x;my=e.wheel.mouse_y;const float wy=e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED?-e.wheel.y:e.wheel.y;if(popup!=none){auto n=widget(popup).options.size();auto max=n>popup_rows()?n-popup_rows():0;auto offset=static_cast<long long>(popup_first)-(wy>0?1:wy<0?-1:0);popup_first=static_cast<std::size_t>(std::clamp(offset,0ll,static_cast<long long>(max)));}else scrolling.wheel(mx,my,-wy*48.f);return true;}
         if(e.type==SDL_EVENT_MOUSE_BUTTON_DOWN&&e.button.button==SDL_BUTTON_LEFT){
             mx=e.button.x;my=e.button.y;
-            if(popup!=none){auto b=popup_box();auto p=popup;popup=none;if(b.contains(mx,my)){auto idx=popup_first+static_cast<std::size_t>((my-b.y)/std::max(29.f,t().row_height));if(idx<widget(p).options.size())set(p,widget(p).options[idx]);}return true;}
+            if(popup!=none){auto b=popup_box();auto p=popup;popup=none;if(b.contains(mx,my)){auto idx=popup_first+static_cast<std::size_t>((my-b.y)/popup_row());if(idx<widget(p).options.size())set(p,widget(p).options[idx]);}return true;}
+            if(start_scroll_drag(mx,my)){pressed=none;return true;}
             pressed=hit(mx,my);if(capturing!=pressed)capturing=none;if(editing!=pressed&&!close_edit(true)){pressed=none;return true;}focus=pressed;
             if(pressed!=none&&widget(pressed).kind==WidgetKind::Slider)slider(pressed,mx);
+            else if(pressed!=none&&text_widget(widget(pressed).kind)){start_edit(pressed);mouse_caret(mx,my,(SDL_GetModState()&SDL_KMOD_SHIFT)!=0);if(e.button.clicks>=2)editor.select_all();}
             return true;
         }
         if(e.type==SDL_EVENT_MOUSE_BUTTON_UP&&e.button.button==SDL_BUTTON_LEFT){
+            if(dragging_scroll){dragging_scroll=false;return true;}
             auto i=hit(e.button.x,e.button.y);if(i!=none&&i==pressed&&widget(i).kind!=WidgetKind::Slider)activate(i,e.button.x);pressed=none;return true;
         }
         if(e.type==SDL_EVENT_TEXT_EDITING&&editing!=none){composition=e.edit.text?e.edit.text:"";return true;}
         if(e.type==SDL_EVENT_TEXT_INPUT&&editing!=none){composition.clear();insert(e.text.text);return true;}
-        if(e.type==SDL_EVENT_WINDOW_FOCUS_LOST){pressed=none;popup=none;capturing=none;close_edit(false);return true;}
+        if(e.type==SDL_EVENT_WINDOW_FOCUS_LOST){dragging_scroll=false;pressed=none;popup=none;capturing=none;close_edit(true);return true;}
+        if(e.type==SDL_EVENT_SYSTEM_THEME_CHANGED){refresh();return true;}
         if(e.type!=SDL_EVENT_KEY_DOWN)return false;
         auto key=e.key.key;bool ctrl=(e.key.mod&SDL_KMOD_CTRL)!=0;
+#ifdef __APPLE__
+        ctrl=ctrl||(e.key.mod&SDL_KMOD_GUI)!=0;
+#endif
         if(capturing!=none){
             auto i=capturing;if(key==SDLK_ESCAPE){capturing=none;return true;}
             if(key==SDLK_LCTRL||key==SDLK_RCTRL||key==SDLK_LSHIFT||key==SDLK_RSHIFT||key==SDLK_LALT||key==SDLK_RALT||key==SDLK_LGUI||key==SDLK_RGUI)return true;
@@ -313,26 +421,24 @@ struct Window {
         if(editing!=none){
             if(key==SDLK_ESCAPE){close_edit(false);return true;}
             if(key==SDLK_RETURN){if(widget(editing).kind==WidgetKind::Multiline&&!ctrl)insert("\n");else close_edit(true);return true;}
-            if(ctrl&&key==SDLK_A){selected=true;return true;}
-            if(ctrl&&(key==SDLK_C||key==SDLK_X)){if(selected){SDL_SetClipboardText(draft.c_str());if(key==SDLK_X){draft.clear();cursor=0;selected=false;}}return true;}
+            if(ctrl&&key==SDLK_A){editor.select_all();return true;}
+            if(ctrl&&key==SDLK_Z){if(e.key.mod&SDL_KMOD_SHIFT)editor.redo();else editor.undo();return true;}
+            if(ctrl&&key==SDLK_Y){editor.redo();return true;}
+            if(ctrl&&(key==SDLK_C||key==SDLK_X)){if(editor.has_selection()){SDL_SetClipboardText(editor.selected_text().c_str());if(key==SDLK_X)editor.erase(true);}return true;}
             if(ctrl&&key==SDLK_V){char* text=SDL_GetClipboardText();if(text){insert(text);SDL_free(text);}return true;}
-            if(key==SDLK_BACKSPACE||key==SDLK_DELETE){
-                if(selected){draft.clear();cursor=0;selected=false;}
-                else if(key==SDLK_BACKSPACE){auto p=previous_grapheme(draft,cursor);draft.erase(p,cursor-p);cursor=p;}
-                else draft.erase(cursor,next_grapheme(draft,cursor)-cursor);
-                return true;
-            }
-            if(key==SDLK_LEFT||key==SDLK_RIGHT||key==SDLK_HOME||key==SDLK_END){
-                selected=false;
-                if(key==SDLK_LEFT)cursor=previous_grapheme(draft,cursor);else if(key==SDLK_RIGHT)cursor=next_grapheme(draft,cursor);
-                else if(key==SDLK_HOME){auto p=cursor?draft.rfind('\n',cursor-1):std::string::npos;cursor=ctrl||p==std::string::npos?0:p+1;}
-                else{auto p=draft.find('\n',cursor);cursor=ctrl||p==std::string::npos?draft.size():p;}
-                return true;
-            }
+            if(key==SDLK_BACKSPACE||key==SDLK_DELETE){editor.erase(key==SDLK_BACKSPACE);return true;}
+            const bool extend=(e.key.mod&SDL_KMOD_SHIFT)!=0;
+            if(key==SDLK_LEFT||key==SDLK_RIGHT){editor.horizontal(key==SDLK_LEFT?-1:1,extend);return true;}
+            if(key==SDLK_UP||key==SDLK_DOWN){editor.vertical(key==SDLK_UP?-1:1,extend);return true;}
+            if(key==SDLK_HOME||key==SDLK_END){if(key==SDLK_HOME)editor.home(ctrl,extend);else editor.end(ctrl,extend);return true;}
             return false;
         }
-        if(popup!=none&&key==SDLK_ESCAPE){popup=none;return true;}
-        if(key==SDLK_PAGEUP||key==SDLK_PAGEDOWN){scrolling.page((key==SDLK_PAGEUP?-1:1)*viewport().h);return true;}
+        if(popup!=none){
+            if(key==SDLK_ESCAPE){popup=none;return true;}
+            if(key==SDLK_DOWN||key==SDLK_UP||key==SDLK_HOME||key==SDLK_END){popup_move(key==SDLK_DOWN?1:key==SDLK_UP?-1:key==SDLK_HOME?-1000:1000);return true;}
+            if(!e.key.repeat&&(key==SDLK_RETURN||key==SDLK_SPACE)){select_popup();return true;}
+        }
+        if(key==SDLK_PAGEUP||key==SDLK_PAGEDOWN){scrolling.page_from(focus,key==SDLK_PAGEUP?-1:1);return true;}
         if(!enabled(focus))return false;
         auto k=widget(focus).kind;
         if(key==SDLK_LEFT||key==SDLK_RIGHT||key==SDLK_UP||key==SDLK_DOWN){
@@ -347,7 +453,7 @@ struct Window {
             if(popup!=none){popup=none;return true;}
             if(text_widget(k))start_edit(focus);
             else if(k==WidgetKind::Keybind)capturing=focus;
-            else if(k==WidgetKind::Select){popup=focus;popup_first=0;}
+            else if(k==WidgetKind::Select){open_popup(focus);}
             else if(!numeric(k)&&!segmented(k))toggle(focus);
             return true;
         }
@@ -422,11 +528,14 @@ int run(App& app,int argc,char** argv){
     try{
         bool agent=false,list_backends=false,show_stats=false;Backend backend=Backend::Auto;unsigned frames=0;std::string screenshot_path;
         for(int i=1;i<argc;++i){std::string arg=argv[i];
-            if(arg=="--agent"&&!agent)agent=true;
+            if(arg=="--help"){std::cout<<"Usage: application [--backend auto|vulkan|direct3d12|metal|software|legacy] [--theme FILE.json] [--high-contrast] [--reduce-motion] [--render-stats] [--frames N]\n       application --agent | --screenshot FILE.bmp | --list-backends\n";return 0;}
+            else if(arg=="--agent"&&!agent)agent=true;
             else if(arg=="--backend"&&i+1<argc)backend=parse_backend(argv[++i]);
             else if(arg=="--list-backends")list_backends=true;
             else if(arg=="--render-stats")show_stats=true;
-            else if(arg=="--frames"&&i+1<argc){auto n=std::stoul(argv[++i]);if(n==0||n>10000)throw std::invalid_argument("invalid frame limit");frames=static_cast<unsigned>(n);}
+            else if(arg=="--reduce-motion")app.reduce_motion(true);
+            else if(arg=="--high-contrast")app.theme(Theme::high_contrast());
+            else if(arg=="--frames"&&i+1<argc){std::string number=argv[++i];std::size_t used=0;auto n=std::stoul(number,&used);if(used!=number.size()||n==0||n>10000)throw std::invalid_argument("invalid frame limit");frames=static_cast<unsigned>(n);}
             else if(arg=="--screenshot"&&screenshot_path.empty()&&i+1<argc)screenshot_path=argv[++i];
             else if(arg=="--theme"&&i+1<argc){
                 std::ifstream file(argv[++i],std::ios::binary|std::ios::ate);
@@ -449,6 +558,7 @@ int run(App& app,int argc,char** argv){
             if(!line.empty()||oversize)flush();return 0;
         }
         bool screenshot=!screenshot_path.empty();
+        if(screenshot&&frames)throw std::invalid_argument("frame limit is for live rendering");
         if(screenshot&&backend!=Backend::Auto&&backend!=Backend::Software)throw std::invalid_argument("BMP screenshots use the software backend");
         int width=1000,height=760;
         if(!SDL_Init(screenshot?0:SDL_INIT_VIDEO))throw std::runtime_error(SDL_GetError());
@@ -461,7 +571,7 @@ int run(App& app,int argc,char** argv){
             if(!renderer)throw std::runtime_error(SDL_GetError());
             if(show_stats){auto info=renderer_info(renderer);std::cout<<"Renderer: "<<info.renderer<<" GPU: "<<info.gpu_driver<<" Custom shaders: "<<info.custom_shaders<<std::endl;}
             if(!SDL_SetRenderLogicalPresentation(renderer,width,height,SDL_LOGICAL_PRESENTATION_LETTERBOX))throw std::runtime_error(SDL_GetError());
-            Canvas c(renderer);c.sync_pixel_scale(width,height);Window ui(app,window,width,height);
+            Canvas c(renderer);c.sync_pixel_scale(width,height);Window ui(app,window,width,height);ui.canvas=&c;
             std::unique_ptr<NativeAccessibility> accessibility;
             try{accessibility=attach_accessibility(window,[&](std::size_t id,AccessibleAction a,std::string_view value){return ui.accessible(id,a,value);});}
             catch(const std::exception& e){std::cerr<<"Accessibility bridge: "<<e.what()<<'\n';}
@@ -480,7 +590,7 @@ int run(App& app,int argc,char** argv){
                     if(frames?SDL_PollEvent(&e):(animating?(vsync?SDL_PollEvent(&e):SDL_WaitEventTimeout(&e,interval)):(accessibility&&accessibility->needs_poll()?SDL_WaitEventTimeout(&e,30):SDL_WaitEvent(&e)))){
                         do{
                             if(e.type==SDL_EVENT_QUIT||e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED){running=false;break;}
-                            if(e.type==SDL_EVENT_WINDOW_RESIZED||e.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED){
+                            if(e.type==SDL_EVENT_WINDOW_RESIZED||e.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED||e.type==SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED){
                                 SDL_GetWindowSize(window,&ui.width,&ui.height);SDL_SetRenderLogicalPresentation(renderer,ui.width,ui.height,SDL_LOGICAL_PRESENTATION_LETTERBOX);c.sync_pixel_scale(ui.width,ui.height);ui.popup=none;ui.refresh();dirty=true;
                             }
                             SDL_ConvertEventToRenderCoordinates(renderer,&e);dirty=ui.event(e)||dirty||e.type==SDL_EVENT_WINDOW_EXPOSED||e.type==SDL_EVENT_USER;

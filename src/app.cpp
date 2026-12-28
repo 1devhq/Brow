@@ -92,7 +92,24 @@ App& App::end(){if(parents_.empty())throw std::logic_error("unmatched end");pare
 App& App::icon(std::string id,std::string caption,std::string glyph){Widget w{WidgetKind::Icon,std::move(id),std::move(caption),{}, {}};w.asset=std::move(glyph);return widget(std::move(w));}
 App& App::image(std::string id,std::string caption,std::string path,float height){Widget w{WidgetKind::Image,std::move(id),std::move(caption),{}, {}};w.asset=std::move(path);w.height=height;return widget(std::move(w));}
 App& App::keybind(std::string id,std::string caption,std::string state,std::string action){return widget({WidgetKind::Keybind,std::move(id),std::move(caption),std::move(state),std::move(action)});}
-App& App::theme(Theme t){t.validate();theme_=t;return *this;}
+App& App::theme(Theme t){t.validate();theme_state_.clear();theme_=t;if(force_reduced_)theme_.reduced_motion=true;return *this;}
+Theme Theme::high_contrast(){Theme t;t.background=0x050505;t.surface=0x101010;t.border=0xeeeeee;t.text=0xffffff;t.muted=0xd9d9d9;t.accent=0xffd900;t.danger=0xff8383;t.focus_width=3;t.radius=4;t.reduced_motion=true;return t;}
+App& App::bind_theme(std::string state,Theme light,Theme dark){
+    if(sealed_)throw std::logic_error("app sealed");
+    if(!kernel_.state().contains(state)||!kernel_.state().at(state).isString())throw std::invalid_argument("theme binding requires string state");
+    light.validate();dark.validate();theme_state_=std::move(state);light_theme_=light;dark_theme_=dark;update_theme(true);return *this;
+}
+void App::update_theme(bool system_dark){
+    if(!theme_state_.empty()){const auto& v=kernel_.state().at(theme_state_);const auto name=v.asString();theme_=(name=="Light"||(name!="Dark"&&!system_dark))?light_theme_:dark_theme_;}
+    if(force_reduced_)theme_.reduced_motion=true;
+}
+void App::reduce_motion(bool enabled){force_reduced_=enabled;theme_.reduced_motion=enabled;}
+App& App::variant(std::string id,Variant v){
+    if(sealed_)throw std::logic_error("app sealed");
+    auto it=std::find_if(widgets_.begin(),widgets_.end(),[&](const Widget& w){return w.id==id;});
+    if(it==widgets_.end()||it->kind!=WidgetKind::Button||static_cast<unsigned>(v)>static_cast<unsigned>(Variant::Danger))throw std::invalid_argument("invalid button variant");
+    it->variant=v;return *this;
+}
 App& App::layout(std::string id,LayoutStyle style){
     if(sealed_)throw std::logic_error("app sealed");
     auto it=std::find_if(widgets_.begin(),widgets_.end(),[&](const Widget& w){return w.id==id;});

@@ -27,6 +27,10 @@ int main(){
         if(av>separate+1)rc=6;
         std::string cluster="a\xCC\x81" "b";if(next_grapheme(cluster,0)!=3||previous_grapheme(cluster,3)!=0||grapheme_boundaries(cluster).size()!=3)rc=7;
         std::string emoji="👩‍💻";if(next_grapheme(emoji,0)!=emoji.size())rc=8;
+        TextBuffer editor;editor.reset("a\xCC\x81" "b");editor.horizontal(-1,true);
+        if(editor.selected_text()!="b")rc=11;editor.erase(true);if(editor.text()!="a\xCC\x81")rc=12;
+        editor.undo();if(editor.text()!="a\xCC\x81" "b")rc=13;editor.redo();if(editor.text()!="a\xCC\x81")rc=14;
+        editor.reset("one\ntwo");editor.vertical(-1);if(editor.cursor()!=3)rc=15;
         // The software path must report the custom shader as unsupported.
         FragmentProgram p;p.format=SDL_GPU_SHADERFORMAT_SPIRV;p.code={1,2,3,4};try{comp.shade(source,{0,0,64,64},p);rc=9;}catch(const std::runtime_error&){}
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';rc=10;}

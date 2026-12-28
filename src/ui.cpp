@@ -279,23 +279,30 @@ void Canvas::sync_pixel_scale(int w,int h){
 RenderStats Canvas::stats()const{auto out=impl_->counts;out.atlas_pages=static_cast<unsigned>(impl_->pages.size());return out;}
 void Canvas::reset_stats(){impl_->counts={};}
 void Canvas::clear(Color c){SDL_SetRenderDrawColor(impl_->r,c.r,c.g,c.b,c.a);SDL_RenderClear(impl_->r);}
-void Canvas::rect(Rect a,Color c){SDL_SetRenderDrawColor(impl_->r,c.r,c.g,c.b,c.a);SDL_FRect r{a.x,a.y,a.w,a.h};SDL_RenderFillRect(impl_->r,&r);}
+void Canvas::rect(Rect a,Color c){if(a.w<=0||a.h<=0)return;SDL_SetRenderDrawColor(impl_->r,c.r,c.g,c.b,c.a);SDL_FRect r{a.x,a.y,a.w,a.h};SDL_RenderFillRect(impl_->r,&r);}
 void Canvas::rounded(Rect b,float radius,Color c){
     if(b.w<=0||b.h<=0)return;
     radius=std::clamp(radius,0.0f,std::min(b.w,b.h)*0.5f);if(radius<0.5f){rect(b,c);return;}
-    constexpr int seg=10;constexpr float pi=3.14159265358979323846f;
-    std::array<SDL_Vertex,1+4*(seg+1)> v{};std::array<int,4*(seg+1)*3> indices{};
-    const SDL_FColor color{c.r/255.f,c.g/255.f,c.b/255.f,c.a/255.f};
-    v[0]={{b.x+b.w/2,b.y+b.h/2},color,{0,0}};
+    constexpr int seg=10;constexpr float pi=3.14159265358979323846f;constexpr int count=4*(seg+1);
+    std::array<SDL_Vertex,1+2*count> vertices{};std::array<int,count*9> indices{};
+    const SDL_FColor color{c.r/255.f,c.g/255.f,c.b/255.f,c.a/255.f};auto transparent=color;transparent.a=0;
+    vertices[0]={{b.x+b.w/2,b.y+b.h/2},color,{0,0}};
     const float centers[4][2]={{b.x+b.w-radius,b.y+radius},{b.x+b.w-radius,b.y+b.h-radius},{b.x+radius,b.y+b.h-radius},{b.x+radius,b.y+radius}};
-    static const auto arc=[](){std::array<SDL_FPoint,4*(seg+1)> points{};for(int k=0;k<4;++k)for(int j=0;j<=seg;++j){float theta=-pi/2+k*pi/2+j*pi/(2*seg);points[k*(seg+1)+j]={std::cos(theta),std::sin(theta)};}return points;}();
-    int n=1;
+    static const auto arc=[](){std::array<SDL_FPoint,count> points{};for(int k=0;k<4;++k)for(int j=0;j<=seg;++j){float theta=-pi/2+k*pi/2+j*pi/(2*seg);points[k*(seg+1)+j]={std::cos(theta),std::sin(theta)};}return points;}();
+    // One physical pixel of coverage inside the requested bounds, preserving
+    // the existing painter order and using a single geometry submission.
+    const float aa=std::min({1.f/impl_->pixel_scale,radius*0.45f,b.w*0.25f,b.h*0.25f});
+    int n=0;
     for(int k=0;k<4;++k)for(int j=0;j<=seg;++j){
-        auto a=arc[k*(seg+1)+j];
-        v[n++]={{centers[k][0]+a.x*radius,centers[k][1]+a.y*radius},color,{0,0}};
+        auto a=arc[n];vertices[1+n]={{centers[k][0]+a.x*(radius-aa),centers[k][1]+a.y*(radius-aa)},color,{0,0}};
+        vertices[1+count+n]={{centers[k][0]+a.x*radius,centers[k][1]+a.y*radius},transparent,{0,0}};++n;
     }
-    for(int k=0;k<n-1;++k){indices[k*3]=0;indices[k*3+1]=k+1;indices[k*3+2]=(k+1)%(n-1)+1;}
-    ++impl_->counts.geometry_calls;SDL_RenderGeometry(impl_->r,nullptr,v.data(),n,indices.data(),static_cast<int>(indices.size()));
+    for(int k=0;k<count;++k){int i=1+k,j=1+(k+1)%count,u=i+count,v=j+count,at=k*9;
+        indices[at]=0;indices[at+1]=i;indices[at+2]=j;
+        indices[at+3]=i;indices[at+4]=u;indices[at+5]=v;
+        indices[at+6]=i;indices[at+7]=v;indices[at+8]=j;
+    }
+    ++impl_->counts.geometry_calls;SDL_RenderGeometry(impl_->r,nullptr,vertices.data(),static_cast<int>(vertices.size()),indices.data(),static_cast<int>(indices.size()));
 }
 void Canvas::outline(Rect a,float r,Color border,Color fill,float t){rounded(a,r,border);rounded({a.x+t,a.y+t,a.w-2*t,a.h-2*t},std::max(0.f,r-t),fill);}
 void Canvas::line(float x1,float y1,float x2,float y2,Color c){SDL_SetRenderDrawColor(impl_->r,c.r,c.g,c.b,c.a);SDL_RenderLine(impl_->r,x1,y1,x2,y2);}

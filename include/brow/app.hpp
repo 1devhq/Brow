@@ -11,11 +11,13 @@ enum class WidgetKind {
     Row, Column, Grid, Panel, Card, Scroll, Toolbar, Sidebar, Menu, Dialog, Icon, Image, Keybind
 };
 enum class Align { Stretch, Start, Center, End };
+enum class Variant { Default, Primary, Quiet, Danger };
 struct LayoutStyle {
     float min_width=0, max_width=0, weight=1, min_height=0;
     float gap=-1, padding=-1, responsive_cell=0;
     float viewport_height=0; // Scroll viewport height (0 = 240 logical pixels).
     Align align=Align::Stretch; // Child position within its horizontal cell.
+    Align cross_align=Align::Start; // Vertical position within row/grid.
     Align justify=Align::Start; // Container position of unused row space.
 };
 struct Widget {
@@ -31,6 +33,7 @@ struct Widget {
     Json visible_value;
     std::string asset; // Icon glyph or developer-supplied local BMP filename.
     LayoutStyle layout;
+    Variant variant=Variant::Default;
 };
 struct Theme {
     unsigned background=0x10141b, surface=0x202834, border=0x394555,
@@ -40,6 +43,7 @@ struct Theme {
     bool reduced_motion=false;
     float control_height=40, row_height=24, focus_width=2;
     static Theme light();
+    static Theme high_contrast();
     static Theme from_json(const Json& value);
     Json to_json() const;
     void validate() const;
@@ -78,6 +82,10 @@ public:
     App& image(std::string id,std::string caption,std::string path,float height=160);
     App& keybind(std::string id,std::string caption,std::string state,std::string action);
     App& theme(Theme theme);
+    App& bind_theme(std::string state,Theme light=Theme::light(),Theme dark=Theme{});
+    void update_theme(bool system_dark);
+    void reduce_motion(bool enabled);
+    App& variant(std::string id,Variant);
     App& layout(std::string id,LayoutStyle style);
     // Host-selected permissions for protocol requests; human interactions use
     // the full local action session, but external effects remain blocked.
@@ -100,7 +108,9 @@ private:
     std::vector<Widget> widgets_;
     std::map<std::string,std::map<std::string,Parameter>> action_parameters_;
     std::vector<std::string> parents_;
-    Theme theme_;
+    Theme theme_,light_theme_=Theme::light(),dark_theme_;
+    std::string theme_state_;
+    bool force_reduced_=false;
     bool sealed_=false, explicit_agent_=false;
 };
 int run(App& app,int argc,char** argv);

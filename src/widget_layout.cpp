@@ -11,7 +11,7 @@ bool framed(WidgetKind k){return k==WidgetKind::Panel||k==WidgetKind::Card||k==W
 void validate(const LayoutStyle& s){
     for(float v:{s.min_width,s.max_width,s.weight,s.min_height,s.responsive_cell,s.viewport_height})if(!std::isfinite(v)||v<0||v>10000)throw std::invalid_argument("invalid layout constraint");
     for(float v:{s.gap,s.padding})if(!std::isfinite(v)||(v<0&&v!=-1)||v>128)throw std::invalid_argument("invalid layout spacing");
-    if(static_cast<unsigned>(s.align)>static_cast<unsigned>(Align::End)||static_cast<unsigned>(s.justify)>static_cast<unsigned>(Align::End))throw std::invalid_argument("invalid alignment");
+    if(static_cast<unsigned>(s.align)>static_cast<unsigned>(Align::End)||static_cast<unsigned>(s.cross_align)>static_cast<unsigned>(Align::End)||static_cast<unsigned>(s.justify)>static_cast<unsigned>(Align::End))throw std::invalid_argument("invalid alignment");
     if(s.max_width>0&&s.max_width<s.min_width)throw std::invalid_argument("invalid width bounds");
 }
 float offset(Align a,float slack){return a==Align::Center?slack*0.5f:a==Align::End?slack:0;}
@@ -27,20 +27,20 @@ struct Engine {
         if(w.kind==WidgetKind::Separator)h=12;
         if(w.kind==WidgetKind::Multiline)h=116;
         if(w.kind==WidgetKind::Chart)h=160;
-        if(data(w.kind)){auto it=s.find(w.state);auto rows=it==s.end()?0u:std::min(it->second.size(),100000u);h=t.font+18+t.row_height*rows;}
+        if(data(w.kind)){auto it=s.find(w.state);auto rows=it==s.end()?0u:std::min(it->second.size(),100000u);h=t.font+18+std::max(t.row_height,float(t.font+6))*rows;}
         return std::max({h,w.height,w.layout.min_height});
     }
     unsigned cols(std::size_t i,float width,const std::vector<std::size_t>& sub)const{
         if(i>=ws.size())return 1;
         const auto& w=ws[i];
-        if(horizontal(w.kind))return std::max(1u,static_cast<unsigned>(sub.size()));
+        if(horizontal(w.kind)){unsigned max=std::max(1u,static_cast<unsigned>(sub.size()));if(w.layout.responsive_cell>0)return std::clamp(static_cast<unsigned>(std::max(1.f,std::floor((width+gap(i))/(w.layout.responsive_cell+gap(i))))),1u,max);return max;}
         if(w.kind!=WidgetKind::Grid)return 1;
         if(w.layout.responsive_cell>0)return std::clamp(static_cast<unsigned>(std::max(1.f,std::floor((width+gap(i))/(w.layout.responsive_cell+gap(i))))),1u,w.columns);
         return w.columns;
     }
     std::vector<float> widths(const std::vector<std::size_t>& sub,std::size_t start,unsigned n,float width,float g,bool weighted)const{
         const auto len=std::min<std::size_t>(n,sub.size()-start);
-        float budget=std::max(0.f,width-(n-1)*g);
+        float budget=std::max(0.f,width-(static_cast<float>(weighted?len:n)-1)*g);
         std::vector<float> out(len, budget/n);
         if(!weighted)return out;
         float sum=0;for(std::size_t j=0;j<len;++j){out[j]=ws[sub[start+j]].layout.min_width;sum+=out[j];}
@@ -68,13 +68,15 @@ struct Engine {
             float used=0;for(float v:sz)used+=v;
             used+=xgap*(sz.size()-1);
             float x=box.x+(weighted?offset(ws[parent].layout.justify,std::max(0.f,box.w-used)):0.f),rowheight=0;
+            struct Range{std::size_t begin,end,scroll_begin,scroll_end;float height;Align alignment;};
+            std::vector<Range> ranges;
             for(std::size_t j=0;j<sz.size();++j){
                 auto i=sub[first+j];const auto& w=ws[i];float width=sz[j];
                 if(w.layout.max_width>0)width=std::min(width,w.layout.max_width);
                 if(w.layout.align!=Align::Stretch&&w.layout.min_width>0)width=std::min(width,w.layout.min_width);
                 // Even under extreme narrow windows, boxes never exceed their cell.
                 float xx=x+offset(w.layout.align,std::max(0.f,sz[j]-width));
-                auto index=result.placements.size();result.placements.push_back({i,{xx,y,width,0},scroll_parent});
+                auto index=result.placements.size(),scroll_begin=result.scroll_regions.size();result.placements.push_back({i,{xx,y,width,0},scroll_parent});
                 float h=0;
                 if(is_container(w.kind)){
                     float p=std::min(pad(i),width*0.5f);
@@ -89,6 +91,13 @@ struct Engine {
                 }else h=leaf(i);
                 result.placements[index].rect.h=h;
                 rowheight=std::max(rowheight,h);x+=sz[j]+xgap;
+                ranges.push_back({index,result.placements.size(),scroll_begin,result.scroll_regions.size(),h,w.layout.cross_align});
+            }
+            for(const auto& range:ranges){
+                const float extra=std::max(0.f,rowheight-range.height);
+                const float dy=offset(range.alignment,extra);
+                if(range.alignment==Align::Stretch)result.placements[range.begin].rect.h=rowheight;
+                else if(dy>0){for(std::size_t i=range.begin;i<range.end;++i)result.placements[i].rect.y+=dy;for(std::size_t i=range.scroll_begin;i<range.scroll_end;++i)result.scroll_regions[i].viewport.y+=dy;}
             }
             y+=rowheight+g;
         }

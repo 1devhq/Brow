@@ -29,7 +29,7 @@ Fontconfig for Linux font discovery; JsonCpp for the wire protocol.
 ## Build (CachyOS / Arch Linux)
 
 ```sh
-sudo pacman -S --needed base-devel cmake ninja pkgconf jsoncpp sdl3 freetype2 fontconfig ttf-dejavu python
+sudo pacman -S --needed base-devel cmake ninja pkgconf jsoncpp sdl3 freetype2 fontconfig harfbuzz fribidi libutf8proc at-spi2-core glib2 ttf-dejavu python
 git clone https://github.com/1devhq/Brow.git
 cd Brow
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -54,12 +54,12 @@ cmake --build build-core
 
 ## Build (Windows x64 / MSVC)
 
-Experimental Windows GUI port. Install Visual Studio 2022 Build Tools with
+Windows native GUI port. Install Visual Studio 2022 Build Tools with
 Desktop development with C++, CMake, Git, Python and vcpkg. In PowerShell,
 set `VCPKG_ROOT` to your vcpkg installation directory, then:
 
 ```powershell
-& "$env:VCPKG_ROOT/vcpkg.exe" install jsoncpp sdl3 freetype --triplet x64-windows
+& "$env:VCPKG_ROOT/vcpkg.exe" install jsoncpp sdl3 freetype harfbuzz fribidi utf8proc --triplet x64-windows
 git clone https://github.com/1devhq/Brow.git
 cd Brow
 cmake -S . -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
@@ -73,7 +73,28 @@ Windows font files rather than Fontconfig. Standalone `brow-agent.exe` uses
 the same JSONL protocol. Live Studio agent sockets are Linux-only; Windows
 rejects `--agent-socket` explicitly until a secured local transport is implemented.
 The Windows CI job builds and tests the port, including the software renderer.
-Run `build/Release/brow-gallery.exe` to explore the widget catalog.
+Run `build/Release/brow-gallery.exe` to explore the widget catalog. You can also
+run `scripts/build-windows.ps1` to install required vcpkg dependencies, build and
+run CTest (pass `-SkipTests` to skip tests).
+
+```powershell
+.\build\Release\brow-gallery.exe --backend direct3d12 --render-stats
+.\build\Release\brow-gallery.exe --backend vulkan --render-stats
+```
+
+## Build (macOS)
+
+```sh
+brew install sdl3 freetype fontconfig jsoncpp harfbuzz fribidi utf8proc ninja
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/brow-gallery --backend metal --render-stats
+```
+
+See [Widgets and engine APIs](docs/WIDGETS.md) for GPU compositing, text
+shaping, accessibility, animations, nested scrolling and layout options.
+Explicit GPU backend selection and custom shader rendering require SDL 3.4+.
 
 ## Write an application
 

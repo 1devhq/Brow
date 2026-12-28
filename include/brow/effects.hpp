@@ -25,9 +25,13 @@ struct FragmentProgram {
 };
 class Compositor {
     Canvas& canvas_;SDL_Renderer* renderer_;
+    struct Impl;std::unique_ptr<Impl> impl_;
     void validate(const Layer&)const;
 public:
     explicit Compositor(Canvas&);
+    ~Compositor();
+    Compositor(const Compositor&)=delete;Compositor& operator=(const Compositor&)=delete;
+    unsigned shader_compilations()const;
     void paint(Layer&,const std::function<void(Canvas&)>&);
     void composite(const Layer&,Rect destination,float opacity=1);
     // Separable 9-tap Gaussian approximation for opaque content.

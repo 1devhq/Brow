@@ -22,6 +22,17 @@ int main(){
     check(rect(wide,4).y==rect(wide,6).y&&rect(narrow,4).y<rect(narrow,5).y,"responsive grid reflow");
     check(narrow.height>wide.height,"nested height follows width");
     for(auto p:tiny.placements)check(p.rect.x>=0&&p.rect.x+p.rect.w<=1.001f&&p.rect.w>=0,"tiny bounds");
+    App responsive("Responsive");responsive.begin(WidgetKind::Row,"toolbar").label("short","A").label("tall","B").label("last","C").end();
+    LayoutStyle row;row.responsive_cell=100;responsive.layout("toolbar",row);
+    LayoutStyle shortStyle;shortStyle.cross_align=Align::Center;responsive.layout("short",shortStyle);
+    LayoutStyle tall;tall.min_height=80;responsive.layout("tall",tall);
+    responsive.seal();
+    auto wr=layout_widgets(responsive.widgets(),responsive.kernel().state(),{0,0,400,400},responsive.theme());
+    auto nr=layout_widgets(responsive.widgets(),responsive.kernel().state(),{0,0,180,400},responsive.theme());
+    check(rect(wr,1).y>rect(wr,2).y&&nr.height>wr.height,"responsive row and vertical alignment");
+    App themeApp("Theme");themeApp.state("theme","Light").bind_theme("theme");themeApp.update_theme(true);
+    check(themeApp.theme().background==Theme::light().background,"live theme binding");
+    themeApp.reduce_motion(true);themeApp.update_theme(false);check(themeApp.theme().reduced_motion,"reduced motion override");
     auto t=Theme::from_json(Theme::light().to_json());check(t.background==Theme::light().background&&t.font==16,"theme roundtrip");
     brow::Json j(::Json::objectValue);j["accent"]="#12ab34";j["row_height"]=30;
     t=Theme::from_json(j);check(t.accent==0x12ab34&&t.row_height==30,"custom colors and metrics");

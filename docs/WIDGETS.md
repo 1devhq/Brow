@@ -186,3 +186,48 @@ must match SDL's fragment resource binding convention; sampler 0 is the
 source layer and optional fragment uniform block 0 is copied from caller
 data. Explicit unsupported shader requests fail with an error. The sample
 `examples/shaders/recolor.frag` compiles to SPIR-V with glslangValidator.
+
+### Native accessibility
+
+Brow exposes a stable semantic accessibility tree with visible/clipped bounds,
+roles, labels, values, focus, enabled and checked state, and typed actions.
+The native bridges are Windows MSAA (COM / WM_GETOBJECT), Linux AT-SPI
+(D-Bus accessibility registry), and macOS AppKit accessibility elements.
+Host actions route through the same validated widget API, not arbitrary code.
+The native tree is available in App windows; Studio's separate hand-drawn
+interface has not been migrated. The Windows bridge uses simple children,
+not a full UI Automation provider. AT-SPI screen-coordinate accuracy depends
+on the window system (Wayland restricts global window positions); rich
+text-selection and table/collection accessibility interfaces are not complete.
+Linux only pumps the D-Bus event context periodically when an accessibility
+bus is available. Accessibility does not require a network service.
+
+### Usability and layout refinements
+
+* `app.bind_theme("choice")` resolves Light/Dark/System from string state.
+  Explicit CLI theme files override the binding. `--high-contrast` selects a
+  high contrast theme and `--reduce-motion` forces reduced animation.
+* `app.variant("button.id", Variant::Primary)` supports default, primary,
+  quiet and danger buttons. Focus rings and centered button captions are
+  retained in every state.
+* Rows can wrap with `responsive_cell` and child `cross_align` aligns
+  items vertically in rows/grids. Value-only changes reuse cached layout.
+* Scroll thumbs can be dragged; focused controls are revealed, and modal
+  close restores the previous focus/outer scroll position.
+* Input controls support grapheme-based selection, Shift+arrows, mouse
+  selection, undo/redo, clipboard operations, IME composition, and multiline
+  navigation. Enter commits (Ctrl/Command+Enter for multiline); Escape
+  discards a draft. Caret hit-testing still uses logical prefix measurements
+  rather than full mixed-direction visual caret maps.
+* Select menus open near the anchor, fit the available height and accept
+  arrow/Home/End/Enter navigation.
+
+The compositor caches up to eight compiled fragment programs per instance;
+repeated shader draws reuse the program. For native custom shaders, shader
+sources are provided in GLSL (SPIR-V), HLSL (DXIL), and Metal Shading
+Language. Compile with the platform's shader compiler, or submit MSL source
+to an MSL-capable device. `brow-gpu-tests shader-file [backend] [spirv|dxil|msl|metallib]`
+verifies a native device and shader output, provided the corresponding
+driver and shader format are available. CI exercises Vulkan on Mesa's
+software Vulkan implementation, which validates the graphics API rather
+than physical-GPU throughput.

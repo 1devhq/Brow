@@ -13,7 +13,20 @@ Layer::Layer(SDL_Renderer* r,int w,int h):renderer_(r),width_(w),height_(h){
     SDL_SetTextureBlendMode(texture_,SDL_BLENDMODE_BLEND);SDL_SetTextureScaleMode(texture_,SDL_SCALEMODE_LINEAR);
 }
 Layer::~Layer(){if(texture_)SDL_DestroyTexture(texture_);}
-Compositor::Compositor(Canvas& c):canvas_(c),renderer_(c.native_renderer()){}
+struct Compositor::Impl{
+    unsigned compilations=0;
+#if SDL_VERSION_ATLEAST(3,4,0)
+    struct Entry{
+        FragmentProgram program;
+        SDL_GPUDevice* device=nullptr;SDL_GPUShader* shader=nullptr;SDL_GPURenderState* state=nullptr;
+        ~Entry(){if(state)SDL_DestroyGPURenderState(state);if(shader)SDL_ReleaseGPUShader(device,shader);}
+    };
+    std::vector<std::unique_ptr<Entry>> entries;
+#endif
+};
+Compositor::Compositor(Canvas& c):canvas_(c),renderer_(c.native_renderer()),impl_(std::make_unique<Impl>()){}
+Compositor::~Compositor()=default;
+unsigned Compositor::shader_compilations()const{return impl_->compilations;}
 void Compositor::validate(const Layer& l)const{if(l.renderer_!=renderer_||!l.texture_)throw std::invalid_argument("layer belongs to another renderer");}
 void Compositor::paint(Layer& l,const std::function<void(Canvas&)>& draw){
     validate(l);auto* previous=SDL_GetRenderTarget(renderer_);
@@ -67,12 +80,18 @@ void Compositor::shade(const Layer& l,Rect dst,const FragmentProgram& p,std::spa
 #if SDL_VERSION_ATLEAST(3,4,0)
     auto* gpu=SDL_GetGPURendererDevice(renderer_);
     if(!gpu||!(SDL_GetGPUShaderFormats(gpu)&p.format))throw std::runtime_error("fragment program unsupported by active renderer");
-    SDL_GPUShaderCreateInfo desc{};desc.code=p.code.data();desc.code_size=p.code.size();desc.entrypoint=p.entrypoint.c_str();desc.format=p.format;desc.stage=SDL_GPU_SHADERSTAGE_FRAGMENT;desc.num_samplers=1;desc.num_uniform_buffers=p.uniform_block?1:0;
-    auto* shader=SDL_CreateGPUShader(gpu,&desc);if(!shader)throw std::runtime_error(SDL_GetError());
-    SDL_GPURenderStateCreateInfo info{};info.fragment_shader=shader;
-    auto* state=SDL_CreateGPURenderState(renderer_,&info);
-    if(!state){SDL_ReleaseGPUShader(gpu,shader);throw std::runtime_error(SDL_GetError());}
-    auto reset=[&]{SDL_SetGPURenderState(renderer_,nullptr);SDL_FlushRenderer(renderer_);SDL_DestroyGPURenderState(state);SDL_ReleaseGPUShader(gpu,shader);};
+    SDL_GPURenderState* state=nullptr;
+    for(const auto& e:impl_->entries)if(e->program.format==p.format&&e->program.code==p.code&&e->program.entrypoint==p.entrypoint&&e->program.uniform_block==p.uniform_block){state=e->state;break;}
+    if(!state){
+        auto e=std::make_unique<Impl::Entry>();e->program=p;e->device=gpu;
+        SDL_GPUShaderCreateInfo desc{};desc.code=p.code.data();desc.code_size=p.code.size();desc.entrypoint=p.entrypoint.c_str();desc.format=p.format;desc.stage=SDL_GPU_SHADERSTAGE_FRAGMENT;desc.num_samplers=1;desc.num_uniform_buffers=p.uniform_block?1:0;
+        e->shader=SDL_CreateGPUShader(gpu,&desc);if(!e->shader)throw std::runtime_error(SDL_GetError());
+        SDL_GPURenderStateCreateInfo info{};info.fragment_shader=e->shader;
+        e->state=SDL_CreateGPURenderState(renderer_,&info);if(!e->state)throw std::runtime_error(SDL_GetError());
+        state=e->state;if(impl_->entries.size()>=8)impl_->entries.erase(impl_->entries.begin());
+        impl_->entries.push_back(std::move(e));++impl_->compilations;
+    }
+    auto reset=[&]{SDL_SetGPURenderState(renderer_,nullptr);SDL_FlushRenderer(renderer_);};
     try{if(p.uniform_block)require(SDL_SetGPURenderStateFragmentUniforms(state,0,uniforms.data(),static_cast<Uint32>(uniforms.size())));require(SDL_SetGPURenderState(renderer_,state));composite(l,dst);reset();}catch(...){reset();throw;}
 #else
     (void)dst;throw std::runtime_error("custom fragment programs require SDL 3.4");

@@ -26,7 +26,7 @@ public:
         for(auto& s:slots_){s.present=false;s.region=false;}
         for(auto p:layout.placements){auto& s=slot(p.widget);s.rect=p.rect;s.parent=p.scroll_parent;s.present=true;}
         for(auto r:layout.scroll_regions){auto& s=slot(r.widget);s.region=true;s.view=r.viewport;s.content=r.content_height;s.target=clamp_slot(r.widget,s.target);s.motion.value=clamp_slot(r.widget,s.motion.value);}
-        for(auto& s:slots_)if(!s.region){s.target=0;s.motion={};}
+        for(auto& s:slots_)if(s.present&&!s.region){s.target=0;s.motion={};}
     }
     bool present(std::size_t i)const{return i<slots_.size()&&slot(i).present;}
     bool region(std::size_t i)const{return present(i)&&slot(i).region;}
@@ -54,7 +54,20 @@ public:
         }
         root_target_=clamp_root(root_target_+delta);
     }
+    void jump(std::size_t region_id,float value){
+        if(!std::isfinite(value))return;
+        if(region_id==no_widget){root_target_=clamp_root(value);root_motion_={root_target_,0};}
+        else if(region(region_id)){auto& s=slot(region_id);s.target=clamp_slot(region_id,value);s.motion={s.target,0};}
+    }
     void page(float delta){root_target_=clamp_root(root_target_+delta);}
+    void page_from(std::size_t i,int direction){
+        if(present(i)&&slot(i).parent!=no_widget){
+            auto p=slot(i).parent;float delta=direction*view(p).h;
+            while(p!=no_widget&&std::abs(delta)>0.001f){auto& s=slot(p);float before=s.target;s.target=clamp_slot(p,before+delta);delta-=s.target-before;p=s.parent;}
+            page(delta);return;
+        }
+        page(direction*root_.h);
+    }
     void ensure_visible(std::size_t i){
         if(!present(i))return;
         root_motion_={root_target_,0};
