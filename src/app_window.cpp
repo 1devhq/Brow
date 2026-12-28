@@ -325,7 +325,38 @@ int widget_input_smoke_test(){
     auto p=w.popup_box();click(p.x+4,p.y+35);
     if(app.kernel().state().at("pick").asString()!="B")return 4;
     auto k=w.rect(3);click(k.x+4,k.y+4);key(SDLK_A);if(app.kernel().state().at("shortcut").asString()=="K")return 5;
-    return 0;
+    // Software-framebuffer regression: check the actual mark pixels, not font metrics.
+    if(!SDL_Init(0))return 6;
+    SDL_Surface* surface=SDL_CreateSurface(32,32,SDL_PIXELFORMAT_RGBA32);
+    SDL_Renderer* renderer=surface?SDL_CreateSoftwareRenderer(surface):nullptr;
+    bool centered=renderer!=nullptr;
+    if(renderer){
+        try{
+            Canvas canvas(renderer);
+            for(const Theme theme:{Theme{},Theme::light()}){
+                const auto bg=color(theme.background);
+                canvas.clear(bg);draw_checkbox(canvas,{5,5,22,22},true,true,theme);
+                SDL_RenderPresent(renderer);
+                int minX=32,maxX=-1,minY=32,maxY=-1,count=0;
+                // Stay clear of the rounded outer box corners.
+                for(int y=9;y<=22;++y)for(int x=9;x<=22;++x){
+                    Uint8 rr=0,gg=0,bb=0,aa=0;
+                    if(!SDL_ReadSurfacePixel(surface,x,y,&rr,&gg,&bb,&aa)){centered=false;continue;}
+                    if(rr==bg.r&&gg==bg.g&&bb==bg.b){
+                        minX=std::min(minX,x);maxX=std::max(maxX,x);
+                        minY=std::min(minY,y);maxY=std::max(maxY,y);++count;
+                    }
+                }
+                centered=centered&&count>=12&&count<=70&&
+                    std::abs((minX+maxX+1)*0.5f-16.f)<=1.5f&&
+                    std::abs((minY+maxY+1)*0.5f-16.f)<=1.5f;
+            }
+        }catch(...){centered=false;}
+        SDL_DestroyRenderer(renderer);
+    }
+    if(surface)SDL_DestroySurface(surface);
+    SDL_Quit();
+    return centered?0:7;
 }
 #endif
 
