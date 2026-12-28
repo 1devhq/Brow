@@ -15,8 +15,11 @@ int main(int argc,char** argv){
     for(int i=0;i<6;++i){brow::Json row(::Json::objectValue);row["label"]="Node "+std::to_string(i+1);row["depth"]=i%3;tree.append(row);}
     for(int n:{2,6,12,-5,10,18,-3,16})bars.append(n);
     app.state("volume",50).state("enabled",true).state("check",false).state("name","Brow")
-       .state("notes","Type here").state("choice","System").state("radio","System").state("tab","Light")
+       .state("dialog",false).state("shortcut","Ctrl+K").state("notes","Type here").state("choice","System").state("radio","System").state("tab","Light")
        .state("rows",rows).state("list",list).state("tree",tree).state("chart",bars)
+       .setter("shortcut.set","Set shortcut","shortcut",str)
+       .action({"dialog.open","Open dialog",Effect::LocalWrite,{},{},[](State& s,const brow::Json&)->Error{s["dialog"]=true;return {};}})
+       .action({"dialog.close","Close dialog",Effect::LocalWrite,{},{},[](State& s,const brow::Json&)->Error{s["dialog"]=false;return {};}})
        .setter("volume.set","Set volume","volume",range)
        .setter("enabled.set","Toggle","enabled",{"boolean"},"enabled")
        .setter("check.set","Check","check",{"boolean"},"enabled")
@@ -29,6 +32,7 @@ int main(int argc,char** argv){
        .begin(WidgetKind::Toolbar,"toolbar","Tools")
           .button("reset.button","Reset volume","reset")
           .label("status","Current volume","volume")
+          .button("dialog.open.button","Open modal","dialog.open")
        .end()
        .begin(WidgetKind::Grid,"gallery","Gallery",2)
           .begin(WidgetKind::Card,"controls","Controls")
@@ -39,6 +43,8 @@ int main(int argc,char** argv){
              .progress("progress","Progress","volume")
           .end()
           .begin(WidgetKind::Card,"inputs","Inputs")
+             .icon("example.icon","Keyboard shortcuts","*")
+             .keybind("keybind","Shortcut","shortcut","shortcut.set")
              .text("name","Name","name","name.set")
              .text("notes","Notes (Ctrl+Enter commits)","notes","notes.set",true)
              .choice(WidgetKind::Select,"select","Theme preference","choice","choice.set",choices.choices)
@@ -56,6 +62,10 @@ int main(int argc,char** argv){
              .data(WidgetKind::Table,"table","Processes / ID / Status","rows")
           .end()
        .end()
-       .data(WidgetKind::List,"list","List","list");
+       .data(WidgetKind::List,"list","List","list")
+       .begin_if(WidgetKind::Dialog,"dialog","Example dialog","dialog",true)
+          .label("dialog.text","Only this modal receives input.")
+          .button("dialog.close.button","Close dialog","dialog.close")
+       .end();
     return run(app,argc,argv);
 }

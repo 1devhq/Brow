@@ -24,6 +24,7 @@ public:
     void line(float x1,float y1,float x2,float y2,Color);
     void text(float x,float y,std::string_view,int size,Color,bool bold=false,bool mono=false);
     float measure(std::string_view,int size,bool bold=false,bool mono=false);
+    bool image(Rect,std::string_view bmp_path);
     void clip(Rect);void reset_clip();
 private:
     struct Impl;std::unique_ptr<Impl> impl_;

@@ -96,6 +96,8 @@ struct Canvas::Impl{
     std::array<std::vector<unsigned char>,3> font_bytes;
 #endif
     struct Glyph{SDL_Texture* tex=nullptr;int w=0,h=0,left=0,top=0;float advance=0;};
+    struct Bitmap {SDL_Texture* tex=nullptr;int w=0,h=0;};
+    std::map<std::string,Bitmap> bitmaps;
     std::map<std::tuple<int,int,unsigned>,Glyph> glyphs;
     explicit Impl(SDL_Renderer*renderer):r(renderer){
         if(FT_Init_FreeType(&library))throw std::runtime_error("FreeType init failed.");
@@ -117,7 +119,7 @@ struct Canvas::Impl{
         }catch(...){for(auto f:faces)if(f)FT_Done_Face(f);FT_Done_FreeType(library);throw;}
         SDL_SetRenderDrawBlendMode(r,SDL_BLENDMODE_BLEND);
     }
-    ~Impl(){for(auto&[key,g]:glyphs){(void)key;if(g.tex)SDL_DestroyTexture(g.tex);}for(auto f:faces)if(f)FT_Done_Face(f);if(library)FT_Done_FreeType(library);}
+    ~Impl(){for(auto& [key,b]:bitmaps){(void)key;if(b.tex)SDL_DestroyTexture(b.tex);}for(auto&[key,g]:glyphs){(void)key;if(g.tex)SDL_DestroyTexture(g.tex);}for(auto f:faces)if(f)FT_Done_Face(f);if(library)FT_Done_FreeType(library);}
     Glyph& glyph(int face,int px,unsigned cp){
         const auto key=std::make_tuple(face,px,cp);auto it=glyphs.find(key);if(it!=glyphs.end())return it->second;
         if(glyphs.size()>=4096){for(auto&[k,g]:glyphs){(void)k;if(g.tex)SDL_DestroyTexture(g.tex);}glyphs.clear();}
@@ -166,6 +168,22 @@ void Canvas::text(float x,float y,std::string_view s,int px,Color col,bool bold,
     }
 }
 float Canvas::measure(std::string_view s,int px,bool bold,bool mono){float w=0;const int f=mono?2:(bold?1:0);px=std::clamp(px,8,100);for(unsigned cp:decode(s)){if(cp=='\n')break;w+=impl_->glyph(f,px,cp).advance;}return w;}
+bool Canvas::image(Rect r,std::string_view path){
+    if(r.w<=0||r.h<=0)return false;
+    auto key=std::string(path);auto it=impl_->bitmaps.find(key);
+    if(it==impl_->bitmaps.end()){
+        if(impl_->bitmaps.size()>=32){for(auto& [k,b]:impl_->bitmaps){(void)k;if(b.tex)SDL_DestroyTexture(b.tex);}impl_->bitmaps.clear();}
+        Impl::Bitmap b;
+        if(auto* s=SDL_LoadBMP(key.c_str())){
+            if(s->w>0&&s->h>0&&s->w<=4096&&s->h<=4096){b.w=s->w;b.h=s->h;b.tex=SDL_CreateTextureFromSurface(impl_->r,s);}
+            SDL_DestroySurface(s);
+        }
+        it=impl_->bitmaps.emplace(std::move(key),b).first;
+    }
+    const auto& b=it->second;if(!b.tex)return false;
+    float scale=std::min(r.w/b.w,r.h/b.h),w=b.w*scale,h=b.h*scale;
+    SDL_FRect dst{r.x+(r.w-w)/2,r.y+(r.h-h)/2,w,h};return SDL_RenderTexture(impl_->r,b.tex,nullptr,&dst);
+}
 void Canvas::clip(Rect r){SDL_Rect c{static_cast<int>(r.x),static_cast<int>(r.y),static_cast<int>(r.w),static_cast<int>(r.h)};SDL_SetRenderClipRect(impl_->r,&c);}
 void Canvas::reset_clip(){SDL_SetRenderClipRect(impl_->r,nullptr);}
 }

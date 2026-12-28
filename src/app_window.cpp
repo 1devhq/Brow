@@ -25,7 +25,7 @@ std::size_t next_cp(std::string_view s,std::size_t i){if(i>=s.size())return s.si
 struct Window {
     App& app; SDL_Window* window; int width,height;
     float scroll=0,mx=-1,my=-1;
-    std::size_t focus=none,pressed=none,editing=none,popup=none,popup_first=0,cursor=0;
+    std::size_t focus=none,pressed=none,editing=none,popup=none,popup_first=0,cursor=0,capturing=none;
     std::string draft,error;bool selected=false;
     std::uint64_t edit_revision=0;
     std::vector<Motion> hover;
@@ -59,7 +59,7 @@ struct Window {
         if(draft.size()+clean.size()<=16384){draft.insert(cursor,clean);cursor+=clean.size();}
     }
     void advance(bool backwards){
-        popup=none;close_edit(false);auto n=app.widgets().size();if(!n)return;
+        popup=none;capturing=none;close_edit(false);auto n=app.widgets().size();if(!n)return;
         for(std::size_t j=0;j<n;++j){focus=focus>=n?(backwards?n-1:0):(backwards?(focus+n-1)%n:(focus+1)%n);if(enabled(focus)){ensure_visible(focus);return;}}
         focus=none;
     }
@@ -89,6 +89,7 @@ struct Window {
         const auto& w=widget(i);
         switch(w.kind){
         case WidgetKind::Text:case WidgetKind::Multiline:start_edit(i);break;
+        case WidgetKind::Keybind:capturing=i;break;
         case WidgetKind::Slider:slider(i,x);break;
         case WidgetKind::Number:change_number(i,x<rect(i).x+rect(i).w/2?-1:1);break;
         case WidgetKind::Select:popup=i;popup_first=0;break;
@@ -151,7 +152,9 @@ struct Window {
                 if(k!=WidgetKind::Row&&k!=WidgetKind::Column&&k!=WidgetKind::Grid&&k!=WidgetKind::Toolbar){
                     c.outline(r,t().radius,border,surface);c.text(r.x+t().padding,r.y+t().padding,w.label,t().font,ink,true);
                 }
-            }else if(k==WidgetKind::Separator)c.line(r.x,r.y+r.h/2,r.x+r.w,r.y+r.h/2,border);
+            }else if(k==WidgetKind::Icon){c.text(r.x+8,r.y+6,w.asset,t().font+4,accent,true);c.text(r.x+42,r.y+10,w.label,t().font,ink);}
+            else if(k==WidgetKind::Image){c.text(r.x+8,r.y+4,w.label,t().font,ink);if(!c.image({r.x+8,r.y+27,std::max(1.f,r.w-16),std::max(1.f,r.h-35)},w.asset))c.text(r.x+8,r.y+32,"Image unavailable",13,muted);}
+            else if(k==WidgetKind::Separator)c.line(r.x,r.y+r.h/2,r.x+r.w,r.y+r.h/2,border);
             else if(k==WidgetKind::List||k==WidgetKind::Table||k==WidgetKind::Tree||k==WidgetKind::Chart){c.rounded(r,t().radius,surface);paint_data(c,w,r,clip);}
             else{
                 bool on=enabled(i);auto fill=mix(surface,accent,hover[i].value*0.11f);
@@ -190,6 +193,7 @@ struct Window {
                     if(!w.state.empty())label+=": "+display(value(w));
                     if(k==WidgetKind::Number)label="-   "+label+"   +";
                     if(k==WidgetKind::Select)label+="  v";
+                    if(k==WidgetKind::Keybind&&capturing==i)label=w.label+": press a key (Esc cancels)";
                     c.text(r.x+10,r.y+11,label,t().font,fg,k==WidgetKind::Button);
                 }
             }
@@ -211,7 +215,7 @@ struct Window {
         if(e.type==SDL_EVENT_MOUSE_BUTTON_DOWN&&e.button.button==SDL_BUTTON_LEFT){
             mx=e.button.x;my=e.button.y;
             if(popup!=none){auto b=popup_box();auto p=popup;popup=none;if(b.contains(mx,my)){auto idx=popup_first+static_cast<std::size_t>((my-b.y)/29);if(idx<widget(p).options.size())set(p,widget(p).options[idx]);}return true;}
-            pressed=hit(mx,my);if(editing!=pressed)close_edit(false);focus=pressed;
+            pressed=hit(mx,my);if(capturing!=pressed)capturing=none;if(editing!=pressed)close_edit(false);focus=pressed;
             if(pressed!=none&&widget(pressed).kind==WidgetKind::Slider)slider(pressed,mx);
             return true;
         }
@@ -219,9 +223,20 @@ struct Window {
             auto i=hit(e.button.x,e.button.y);if(i!=none&&i==pressed&&widget(i).kind!=WidgetKind::Slider)activate(i,e.button.x);pressed=none;return true;
         }
         if(e.type==SDL_EVENT_TEXT_INPUT&&editing!=none){insert(e.text.text);return true;}
-        if(e.type==SDL_EVENT_WINDOW_FOCUS_LOST){pressed=none;popup=none;close_edit(false);return true;}
+        if(e.type==SDL_EVENT_WINDOW_FOCUS_LOST){pressed=none;popup=none;capturing=none;close_edit(false);return true;}
         if(e.type!=SDL_EVENT_KEY_DOWN)return false;
         auto key=e.key.key;bool ctrl=(e.key.mod&SDL_KMOD_CTRL)!=0;
+        if(capturing!=none){
+            auto i=capturing;if(key==SDLK_ESCAPE){capturing=none;return true;}
+            if(key==SDLK_LCTRL||key==SDLK_RCTRL||key==SDLK_LSHIFT||key==SDLK_RSHIFT||key==SDLK_LALT||key==SDLK_RALT||key==SDLK_LGUI||key==SDLK_RGUI)return true;
+            if(e.key.repeat)return true;
+            std::string chord;
+            if(e.key.mod&SDL_KMOD_CTRL)chord+="Ctrl+";
+            if(e.key.mod&SDL_KMOD_SHIFT)chord+="Shift+";
+            if(e.key.mod&SDL_KMOD_ALT)chord+="Alt+";
+            if(e.key.mod&SDL_KMOD_GUI)chord+="Meta+";
+            chord+=SDL_GetKeyName(key);capturing=none;set(i,chord);return true;
+        }
         if(key==SDLK_TAB){advance((e.key.mod&SDL_KMOD_SHIFT)!=0);return true;}
         if(editing!=none){
             if(key==SDLK_ESCAPE){close_edit(false);return true;}
@@ -253,6 +268,7 @@ struct Window {
         if(!e.key.repeat&&(key==SDLK_RETURN||key==SDLK_SPACE)){
             if(popup!=none){popup=none;return true;}
             if(text_widget(k))start_edit(focus);
+            else if(k==WidgetKind::Keybind)capturing=focus;
             else if(k==WidgetKind::Select){popup=focus;popup_first=0;}
             else if(!numeric(k)&&!segmented(k))toggle(focus);
             return true;
@@ -265,12 +281,13 @@ struct Window {
 int widget_input_smoke_test(){
     App app("Input test");
     Parameter str{"string"};str.max_length=40;Parameter options=str;options.choices={"A","B"};
-    app.state("b",false).state("s","").state("pick","A")
+    app.state("b",false).state("s","").state("pick","A").state("shortcut","K")
        .setter("b.set","Set","b",{"boolean"},"enabled")
-       .setter("s.set","Set","s",str).setter("p.set","Set","pick",options)
+       .setter("s.set","Set","s",str).setter("p.set","Set","pick",options).setter("shortcut.set","Set","shortcut",str)
        .checkbox("b","Check","b","b.set")
        .text("s","Text","s","s.set")
-       .choice(WidgetKind::Select,"p","Select","pick","p.set",options.choices);
+       .choice(WidgetKind::Select,"p","Select","pick","p.set",options.choices)
+       .keybind("shortcut","Shortcut","shortcut","shortcut.set");
     app.seal();
     Window w(app,nullptr,800,600);
     auto click=[&](float x,float y){
@@ -287,6 +304,7 @@ int widget_input_smoke_test(){
     if(w.popup==none)return 3;
     auto p=w.popup_box();click(p.x+4,p.y+35);
     if(app.kernel().state().at("pick").asString()!="B")return 4;
+    auto k=w.rect(3);click(k.x+4,k.y+4);key(SDLK_A);if(app.kernel().state().at("shortcut").asString()=="K")return 5;
     return 0;
 }
 #endif

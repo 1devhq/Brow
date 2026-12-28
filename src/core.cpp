@@ -68,6 +68,7 @@ void Kernel::seal(){
     assert_unsealed();for(const auto&[id,n]:nodes_){(void)id;if(!n.state_key.empty()&&!state_.contains(n.state_key))throw std::invalid_argument("unknown state binding");
         for(const auto&a:n.actions)if(!actions_.contains(a))throw std::invalid_argument("unknown node action");
         if(!n.visible_key.empty()&&(!state_.contains(n.visible_key)||state_.at(n.visible_key).type()!=n.visible_value.type()))throw std::invalid_argument("invalid visibility binding");
+        if(n.modal&&(!n.parent.empty()||n.visible_key.empty()))throw std::invalid_argument("modal must be a conditional root");
         std::set<std::string> ancestors{id};
         auto parent=n.parent;
         while(!parent.empty()){
@@ -79,16 +80,19 @@ void Kernel::seal(){
 }
 Json Kernel::projection(const State&s,const Session& session,const std::string& role)const{
     Json out=obj();out["nodes"]=list();out["actions"]=list();std::set<std::string> referenced;
+    std::string active_modal;
+    for(const auto&[id,n]:nodes_)if(n.modal&&s.at(n.visible_key)==n.visible_value)active_modal=id;
     for(const auto&[id,n]:nodes_){
         if(!role.empty()&&n.role!=role)continue;
         Json j=obj();j["id"]=id;j["role"]=n.role;j["label"]=n.label;j["label_trust"]="trusted_ui";j["actions"]=list();
         if(!n.parent.empty())j["parent"]=n.parent;
-        bool visible=true;const Node* current=&n;
+        bool visible=true;const Node* current=&n;std::string root=id;
         while(current){
             if(!current->visible_key.empty()&&s.at(current->visible_key)!=current->visible_value){visible=false;break;}
-            current=current->parent.empty()?nullptr:&nodes_.at(current->parent);
+            root=current->id;current=current->parent.empty()?nullptr:&nodes_.at(current->parent);
         }
-        j["visible"]=visible;j["focusable"]=n.focusable;
+        if(!active_modal.empty()&&root!=active_modal)visible=false;
+        j["visible"]=visible;j["focusable"]=n.focusable;if(n.modal)j["modal"]=true;
         if(!n.description.empty())j["description"]=n.description;
         if(!n.state_key.empty()){j["value"]=s.at(n.state_key);j["value_trust"]=n.trusted_value?"trusted_ui":"untrusted_data";}
         for(const auto& aid:n.actions){j["actions"].append(aid);referenced.insert(aid);}

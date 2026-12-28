@@ -26,6 +26,7 @@ struct Node {
     bool focusable = false;
     std::string description, visible_key;
     Json visible_value;
+    bool modal = false;
 };
 struct Parameter {
     std::string type;

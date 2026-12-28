@@ -59,5 +59,21 @@ int main(){
     check(app.activate("list")["error"]["code"]=="INVALID_WIDGET","passive list");
     try{App bad("bad");bad.begin(WidgetKind::Row,"r");bad.seal();check(false,"unclosed container");}catch(const std::logic_error&){check(true,"unclosed container");}
     try{App bad("bad");bad.state("n",0).setter("set","Set","n",range).slider("s","S","n","set",0,99,5);bad.seal();check(false,"schema mismatch");}catch(const std::invalid_argument&){check(true,"schema mismatch");}
+    App modal("Modal");
+    modal.state("open",false)
+         .action({"open","Open",Effect::LocalWrite,{},{},[](State& s,const brow::Json&)->Error{s["open"]=true;return {};}})
+         .action({"close","Close",Effect::LocalWrite,{},{},[](State& s,const brow::Json&)->Error{s["open"]=false;return {};}})
+         .button("launcher","Open","open")
+         .begin_if(WidgetKind::Dialog,"dialog","Dialog","open",true).button("close","Close","close").end();
+    modal.seal();
+    check(layout_widgets(modal.widgets(),modal.kernel().state(),{0,0,600,400},modal.theme()).placements.size()==1,"hidden modal");
+    check(modal.activate("launcher")["ok"].asBool(),"open modal");
+    auto modal_layout=layout_widgets(modal.widgets(),modal.kernel().state(),{0,0,600,400},modal.theme());
+    check(modal_layout.placements.size()==2&&modal_layout.placements[0].widget==1,"modal focuses layout");
+    bool outside_hidden=false,dialog_visible=false;
+    const auto modal_snap=modal.snapshot();
+    for(const auto& n:modal_snap["nodes"]){if(n["id"]=="launcher")outside_hidden=!n["visible"].asBool();if(n["id"]=="dialog")dialog_visible=n["modal"].asBool()&&n["visible"].asBool();}
+    check(outside_hidden&&dialog_visible,"modal semantic visibility");
+    check(modal.activate("close")["ok"].asBool()&&layout_widgets(modal.widgets(),modal.kernel().state(),{0,0,600,400},modal.theme()).placements.size()==1,"close modal");
     std::cout<<checks-failed<<"/"<<checks<<" widget checks passed\n";return failed?1:0;
 }

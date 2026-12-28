@@ -31,9 +31,12 @@ return brow::run(app, argc, argv);
 | choice(Radio/Tabs) | Segmented string choice; conditional groups can implement tab pages |
 | progress | Read-only bounded integer display |
 | data(List/Table/Tree/Chart) | Read-only arrays; table rows are arrays, tree rows may be objects with label/depth, chart values are numbers |
+| icon, image | Glyph with accessible label; aspect-fitted developer-provided BMP |
+| keybind | Capture a local key chord into typed string state; no system hotkey registration |
 | widget(Separator) | Visual divider |
 | begin/end | Row, Column, Grid, Panel, Card, Scroll, Toolbar, Sidebar, Menu containers |
-| begin_if/end | Conditional group; state key/value equality controls layout and semantic visibility |
+| begin_if/end | Conditional group; state key/value equality controls layout and semantic visibility; use with a switch for collapsible sections |
+| begin_if(Dialog, ...)/end | Conditional root modal; only its subtree is laid out and focusable while open |
 
 A `Widget` can specify a parent, minimum height, grid column count, tooltip,
 and condition with `visible_key` / `visible_value`. Container order is declaration
@@ -54,13 +57,15 @@ native menu bars or tree-navigation controls.
   Ctrl+A, Ctrl+C/V, Enter to commit, Escape or focus change to discard.
   Commits use the revision from edit start; stale edits cannot overwrite state.
 - Mouse wheel and Page Up/Down scroll content.
+- Open a modal with a local action setting its visibility binding; give it a close button. The modal replaces the content viewport (no composited backdrop); if several are visible the lexicographically last dialog ID wins.
+- Keybind: activate then press a key with optional modifiers; Esc cancels. The action stores a string, not a global shortcut.
 - Theme supplies background, foreground, border, accent, font size, spacing,
   radius, hover easing and reduced-motion policy. `Theme::light()` is included.
 
 ## Semantic contract
 
 Each registered widget creates a stable semantic node: id, role, label, parent,
-focusable, visible, optional description, bound value and actions. Data remains
+focusable, visible, modal flag where applicable, optional description, bound value and actions. Data remains
 marked untrusted by default. Conditional visibility propagates through ancestors.
 Human and agent calls use the same revision and typed kernel. `setter()` creates
 a pure local-state action; custom `action()` handlers must remain deterministic
@@ -86,7 +91,7 @@ SDL input event, and screenshot tests.
 This is a reusable foundational toolkit, not yet a complete toolkit like Qt.
 No platform accessibility bridge (semantic tree is the foundation only),
 password/secret inputs, IME composition or text shaping, grapheme-aware caret,
-images/icons, native menu integration, modal dialogs, drag/drop, context menus,
+general image codecs (BMP only), native menu integration, drag/drop, context menus,
 tooltips beyond the status hint, independent nested scroll areas, splitters,
 editable/sortable tables, expandable trees, notification queue, custom layout
 constraints, or Rust bindings. Tabs and radio groups have choice semantics

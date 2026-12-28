@@ -16,7 +16,7 @@ const char* role(WidgetKind k){
     case WidgetKind::Tabs:return "tablist";case WidgetKind::Progress:return "progressbar";
     case WidgetKind::List:return "list";case WidgetKind::Table:return "table";
     case WidgetKind::Tree:return "tree";case WidgetKind::Chart:return "chart";
-    case WidgetKind::Separator:return "separator";case WidgetKind::Toolbar:return "toolbar";
+    case WidgetKind::Separator:return "separator";case WidgetKind::Dialog:return "dialog";case WidgetKind::Icon:return "img";case WidgetKind::Image:return "img";case WidgetKind::Keybind:return "textbox";case WidgetKind::Toolbar:return "toolbar";
     case WidgetKind::Sidebar:return "navigation";case WidgetKind::Menu:return "menu";
     default:return "group";
     }
@@ -24,7 +24,7 @@ const char* role(WidgetKind k){
 bool integer(WidgetKind k){return k==WidgetKind::Slider||k==WidgetKind::Number||k==WidgetKind::Progress;}
 bool boolean(WidgetKind k){return k==WidgetKind::Toggle||k==WidgetKind::Checkbox;}
 bool choice_kind(WidgetKind k){return k==WidgetKind::Select||k==WidgetKind::Radio||k==WidgetKind::Tabs;}
-bool text_kind(WidgetKind k){return k==WidgetKind::Text||k==WidgetKind::Multiline;}
+bool text_kind(WidgetKind k){return k==WidgetKind::Text||k==WidgetKind::Multiline||k==WidgetKind::Keybind;}
 bool data_kind(WidgetKind k){return k==WidgetKind::List||k==WidgetKind::Table||k==WidgetKind::Tree||k==WidgetKind::Chart;}
 bool exact_int(const Json& v){return (v.type()==::Json::intValue||v.type()==::Json::uintValue)&&v.isInt();}
 const char* parameter(WidgetKind k){return boolean(k)?"enabled":"value";}
@@ -41,7 +41,7 @@ bool valid_value(const Widget& w,const Json& v){
 }
 bool is_container(WidgetKind k){
     return k==WidgetKind::Row||k==WidgetKind::Column||k==WidgetKind::Grid||k==WidgetKind::Panel||
-           k==WidgetKind::Card||k==WidgetKind::Scroll||k==WidgetKind::Toolbar||k==WidgetKind::Sidebar||k==WidgetKind::Menu;
+           k==WidgetKind::Card||k==WidgetKind::Scroll||k==WidgetKind::Toolbar||k==WidgetKind::Sidebar||k==WidgetKind::Menu||k==WidgetKind::Dialog;
 }
 bool is_interactive(WidgetKind k){return k==WidgetKind::Button||boolean(k)||k==WidgetKind::Slider||k==WidgetKind::Number||text_kind(k)||choice_kind(k);}
 Theme Theme::light(){Theme t;t.background=0xf1f5f9;t.surface=0xffffff;t.border=0xb2bdcc;t.text=0x172234;t.muted=0x475569;t.accent=0x087e65;t.danger=0xbb2538;return t;}
@@ -62,6 +62,8 @@ App& App::widget(Widget w){
     if(w.parent.empty()&&!parents_.empty())w.parent=parents_.back();
     if(!w.parent.empty()){const auto* p=find(w.parent);if(!p||!is_container(p->kind))throw std::invalid_argument("invalid widget parent");unsigned depth=0;while(p){if(++depth>64)throw std::invalid_argument("widget nesting limit");p=p->parent.empty()?nullptr:find(p->parent);}}
     if(w.label.empty())w.label=w.id;
+    if(w.kind==WidgetKind::Dialog&&(!w.parent.empty()||w.visible_key.empty()))throw std::invalid_argument("dialog must be a conditional root");
+    if((w.kind==WidgetKind::Icon||w.kind==WidgetKind::Image)&&w.asset.empty())throw std::invalid_argument("missing visual asset");
     if(!std::isfinite(w.height)||w.height<0||w.height>10000||!w.columns||w.columns>32)throw std::invalid_argument("invalid widget geometry");
     if(is_interactive(w.kind)&&w.action.empty())throw std::invalid_argument("interactive widget requires action");
     if(!is_interactive(w.kind)&&!w.action.empty())throw std::invalid_argument("passive widget cannot bind action");
@@ -71,7 +73,7 @@ App& App::widget(Widget w){
         std::set<std::string> unique(w.options.begin(),w.options.end());
         if(unique.empty()||unique.size()!=w.options.size()||unique.contains("")||unique.size()>128)throw std::invalid_argument("invalid options");
     }
-    kernel_.add_node({w.id,role(w.kind),w.label,w.state,w.action.empty()?std::vector<std::string>{}:std::vector<std::string>{w.action},false,w.parent,is_interactive(w.kind),w.tooltip,w.visible_key,w.visible_value});
+    kernel_.add_node({w.id,role(w.kind),w.label,w.state,w.action.empty()?std::vector<std::string>{}:std::vector<std::string>{w.action},false,w.parent,is_interactive(w.kind),w.tooltip,w.visible_key,w.visible_value,w.kind==WidgetKind::Dialog});
     widgets_.push_back(std::move(w));return *this;
 }
 App& App::label(std::string id,std::string caption,std::string state){return widget({WidgetKind::Label,std::move(id),std::move(caption),std::move(state),{}});}
@@ -87,6 +89,9 @@ App& App::data(WidgetKind kind,std::string id,std::string caption,std::string st
 App& App::begin(WidgetKind kind,std::string id,std::string caption,unsigned columns){if(!is_container(kind))throw std::invalid_argument("not a container");Widget w{kind,id,std::move(caption),{}, {}};w.columns=columns;widget(std::move(w));parents_.push_back(std::move(id));return *this;}
 App& App::begin_if(WidgetKind kind,std::string id,std::string caption,std::string key,Json value,unsigned columns){if(!is_container(kind)||key.empty())throw std::invalid_argument("invalid conditional container");Widget w{kind,id,std::move(caption),{}, {}};w.visible_key=std::move(key);w.visible_value=std::move(value);w.columns=columns;widget(std::move(w));parents_.push_back(std::move(id));return *this;}
 App& App::end(){if(parents_.empty())throw std::logic_error("unmatched end");parents_.pop_back();return *this;}
+App& App::icon(std::string id,std::string caption,std::string glyph){Widget w{WidgetKind::Icon,std::move(id),std::move(caption),{}, {}};w.asset=std::move(glyph);return widget(std::move(w));}
+App& App::image(std::string id,std::string caption,std::string path,float height){Widget w{WidgetKind::Image,std::move(id),std::move(caption),{}, {}};w.asset=std::move(path);w.height=height;return widget(std::move(w));}
+App& App::keybind(std::string id,std::string caption,std::string state,std::string action){return widget({WidgetKind::Keybind,std::move(id),std::move(caption),std::move(state),std::move(action)});}
 App& App::theme(Theme t){if(!std::isfinite(t.radius)||!std::isfinite(t.gap)||!std::isfinite(t.padding)||!std::isfinite(t.motion)||t.radius<0||t.gap<0||t.padding<0||t.gap>64||t.padding>64||t.motion<0||t.font<8||t.font>40)throw std::invalid_argument("invalid theme");theme_=t;return *this;}
 App& App::agent_actions(Session s){if(sealed_)throw std::logic_error("app sealed");agent_=std::move(s);explicit_agent_=true;return *this;}
 const Widget* App::find(const std::string& id)const{auto it=std::find_if(widgets_.begin(),widgets_.end(),[&](const Widget& w){return w.id==id;});return it==widgets_.end()?nullptr:&*it;}

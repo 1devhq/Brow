@@ -7,7 +7,7 @@ namespace brow {
 namespace {
 bool horizontal(WidgetKind k){return k==WidgetKind::Row||k==WidgetKind::Toolbar;}
 bool data(WidgetKind k){return k==WidgetKind::List||k==WidgetKind::Table||k==WidgetKind::Tree;}
-bool framed(WidgetKind k){return k==WidgetKind::Panel||k==WidgetKind::Card||k==WidgetKind::Scroll||k==WidgetKind::Sidebar||k==WidgetKind::Menu;}
+bool framed(WidgetKind k){return k==WidgetKind::Panel||k==WidgetKind::Card||k==WidgetKind::Scroll||k==WidgetKind::Sidebar||k==WidgetKind::Menu||k==WidgetKind::Dialog;}
 struct Engine {
     const std::vector<Widget>& ws;const State& s;const Theme& t;
     std::map<std::string,std::vector<std::size_t>> children;
@@ -74,6 +74,15 @@ WidgetLayout layout_widgets(const std::vector<Widget>& w,const State& s,Rect vie
         if(!ids.emplace(w[i].id,i).second)throw std::invalid_argument("duplicate layout id");
         visible[i]=(w[i].parent.empty()||visible[ids.at(w[i].parent)])&&(w[i].visible_key.empty()||(s.contains(w[i].visible_key)&&s.at(w[i].visible_key)==w[i].visible_value));
         if(visible[i])e.children[w[i].parent].push_back(i);
+    }
+    std::size_t modal=w.size();
+    for(auto i:e.children[""])if(w[i].kind==WidgetKind::Dialog&&(modal==w.size()||w[i].id>w[modal].id))modal=i;
+    if(modal!=w.size()){
+        const auto h=e.measure(modal);
+        float width=std::min(640.f,viewport.w);
+        Rect box{viewport.x+(viewport.w-width)/2,viewport.y+std::max(0.f,(viewport.h-h)/2),width,viewport.h};
+        e.result.height=e.arrange({modal},box,1);
+        return e.result;
     }
     for(auto i:e.children[""])e.measure(i);
     e.result.height=e.arrange(e.children[""],viewport,1);

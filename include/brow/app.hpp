@@ -8,7 +8,7 @@ namespace brow {
 enum class WidgetKind {
     Label, Button, Toggle, Checkbox, Slider, Number, Text, Multiline, Select,
     Radio, Tabs, Progress, List, Table, Tree, Chart, Separator,
-    Row, Column, Grid, Panel, Card, Scroll, Toolbar, Sidebar, Menu
+    Row, Column, Grid, Panel, Card, Scroll, Toolbar, Sidebar, Menu, Dialog, Icon, Image, Keybind
 };
 struct Widget {
     WidgetKind kind;
@@ -21,6 +21,7 @@ struct Widget {
     std::string tooltip;
     std::string visible_key;
     Json visible_value;
+    std::string asset; // Icon glyph or developer-supplied local BMP filename.
 };
 struct Theme {
     unsigned background=0x10141b, surface=0x202834, border=0x394555,
@@ -58,6 +59,9 @@ public:
     App& begin(WidgetKind kind,std::string id,std::string caption={},unsigned columns=2);
     App& begin_if(WidgetKind kind,std::string id,std::string caption,std::string key,Json value,unsigned columns=2);
     App& end();
+    App& icon(std::string id,std::string caption,std::string glyph);
+    App& image(std::string id,std::string caption,std::string path,float height=160);
+    App& keybind(std::string id,std::string caption,std::string state,std::string action);
     App& theme(Theme theme);
     // Host-selected permissions for protocol requests; human interactions use
     // the full local action session, but external effects remain blocked.
