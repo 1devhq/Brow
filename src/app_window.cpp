@@ -22,6 +22,19 @@ bool read_enabled(const Widget& w,const Json& snap){
 }
 std::size_t previous_cp(std::string_view s,std::size_t i){if(i==0)return 0;--i;while(i>0&&(static_cast<unsigned char>(s[i])&0xc0)==0x80)--i;return i;}
 std::size_t next_cp(std::string_view s,std::size_t i){if(i>=s.size())return s.size();++i;while(i<s.size()&&(static_cast<unsigned char>(s[i])&0xc0)==0x80)++i;return i;}
+void draw_checkbox(Canvas& c,Rect box,bool checked,bool enabled,const Theme& t){
+    const auto accent=color(t.accent),surface=color(t.surface),border=color(t.border),bg=color(t.background);
+    const auto fill=enabled?accent:mix(surface,accent,0.35f);
+    c.outline(box,5,checked?fill:border,checked?fill:bg,1.5f);
+    if(!checked)return;
+    // Normalized geometry, symmetric margins, and rounded stroke caps.
+    // No font metrics or character offsets involved.
+    auto x=[&](float n){return box.x+box.w*n;};
+    auto y=[&](float n){return box.y+box.h*n;};
+    const float thickness=std::min(box.w,box.h)*0.105f;
+    c.stroke(x(0.25f),y(0.51f),x(0.42f),y(0.68f),thickness,bg);
+    c.stroke(x(0.42f),y(0.68f),x(0.75f),y(0.32f),thickness,bg);
+}
 struct Window {
     App& app; SDL_Window* window; int width,height;
     float scroll=0,mx=-1,my=-1;
@@ -161,10 +174,17 @@ struct Window {
                 c.outline(r,t().radius,i==focus&&on?accent:border,fill,i==focus&&on?2:1);
                 auto fg=(!on&&is_interactive(k))?muted:ink;
                 if(k==WidgetKind::Toggle||k==WidgetKind::Checkbox){
-                    c.text(r.x+12,r.y+11,w.label,t().font,fg);
-                    bool checked=value(w).asBool();Rect b{r.x+r.w-47,r.y+(r.h-22)/2,34,22};
-                    if(k==WidgetKind::Checkbox){b.x+=6;b.w=22;c.outline(b,4,checked?accent:border,checked?accent:bg);if(checked)c.text(b.x+4,b.y+1,"X",15,bg,true);}
-                    else{c.rounded(b,11,checked?accent:border);c.rounded({b.x+3+(checked?12:0),b.y+3,16,16},8,checked?bg:ink);}
+                    const bool checked=value(w).asBool();
+                    const float size=22.f,controlWidth=k==WidgetKind::Checkbox?size:38.f;
+                    Rect b{r.x+r.w-12-controlWidth,r.y+(r.h-size)*0.5f,controlWidth,size};
+                    c.clip(intersect(clip,{r.x+12,r.y,std::max(0.f,b.x-r.x-20),r.h}));
+                    c.text(r.x+12,r.y+(r.h-t().font)*0.5f-1,w.label,t().font,fg);
+                    c.clip(clip);
+                    if(k==WidgetKind::Checkbox)draw_checkbox(c,b,checked,on,t());
+                    else{
+                        c.rounded(b,11,checked?(on?accent:mix(surface,accent,0.35f)):border);
+                        c.rounded({b.x+3+(checked?16:0),b.y+3,16,16},8,checked?bg:fg);
+                    }
                 }else if(k==WidgetKind::Slider||k==WidgetKind::Progress){
                     auto n=value(w).asInt();float f=static_cast<float>((static_cast<double>(n)-w.minimum)/(static_cast<double>(w.maximum)-w.minimum));f=std::clamp(f,0.f,1.f);
                     c.text(r.x+10,r.y+4,w.label+": "+std::to_string(n),std::max(8,t().font-2),fg);

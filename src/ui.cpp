@@ -161,6 +161,22 @@ void Canvas::rounded(Rect b,float radius,Color c){
 }
 void Canvas::outline(Rect a,float r,Color border,Color fill,float t){rounded(a,r,border);rounded({a.x+t,a.y+t,a.w-2*t,a.h-2*t},std::max(0.f,r-t),fill);}
 void Canvas::line(float x1,float y1,float x2,float y2,Color c){SDL_SetRenderDrawColor(impl_->r,c.r,c.g,c.b,c.a);SDL_RenderLine(impl_->r,x1,y1,x2,y2);}
+void Canvas::stroke(float x1,float y1,float x2,float y2,float thickness,Color c){
+    if(!(thickness>0)||!std::isfinite(thickness))return;
+    const float radius=thickness*0.5f,dx=x2-x1,dy=y2-y1,len=std::hypot(dx,dy);
+    if(!std::isfinite(len))return;
+    if(len>0.001f){
+        const float nx=-dy/len*radius,ny=dx/len*radius;
+        const SDL_FColor col{c.r/255.f,c.g/255.f,c.b/255.f,c.a/255.f};
+        const SDL_Vertex vertices[]={
+            {{x1+nx,y1+ny},col,{0,0}},{{x2+nx,y2+ny},col,{0,0}},
+            {{x2-nx,y2-ny},col,{0,0}},{{x1-nx,y1-ny},col,{0,0}}};
+        const int indices[]={0,1,2,0,2,3};
+        SDL_RenderGeometry(impl_->r,nullptr,vertices,4,indices,6);
+    }
+    rounded({x1-radius,y1-radius,thickness,thickness},radius,c);
+    rounded({x2-radius,y2-radius,thickness,thickness},radius,c);
+}
 void Canvas::text(float x,float y,std::string_view s,int px,Color col,bool bold,bool mono){
     int f=mono?2:(bold?1:0);px=std::clamp(px,8,100);
     for(unsigned cp:decode(s)){if(cp=='\n')break;auto&g=impl_->glyph(f,px,cp);
