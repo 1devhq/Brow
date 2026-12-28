@@ -1,0 +1,18 @@
+{
+  "background": "#111827",
+  "surface": "#1D293B",
+  "border": "#40516B",
+  "text": "#F2F6FF",
+  "muted": "#A9BAD2",
+  "accent": "#91C5FF",
+  "danger": "#FFA1AA",
+  "radius": 12,
+  "gap": 10,
+  "padding": 14,
+  "font": 16,
+  "control_height": 44,
+  "row_height": 28,
+  "focus_width": 2,
+  "motion": 0.18,
+  "reduced_motion": false
+}

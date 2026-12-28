@@ -7,9 +7,9 @@ namespace brow {
 namespace {
 Json list() { return Json(::Json::arrayValue); }
 Json obj() { return Json(::Json::objectValue); }
-bool safe_text(const std::string& s){
+bool safe_text(const std::string& s,bool multiline=false){
     for(std::size_t i=0;i<s.size();){
-        unsigned cp=static_cast<unsigned char>(s[i++]);if(cp<32||cp==127)return false;
+        unsigned cp=static_cast<unsigned char>(s[i++]);if((cp<32&&!(multiline&&(cp==10||cp==9)))||cp==127)return false;
         if(cp<128)continue;
         unsigned need=0,min=0;
         if(cp>=0xc2&&cp<=0xdf){need=1;cp&=31;min=128;}
@@ -60,20 +60,40 @@ void Kernel::add_action(Action a){
     for(const auto&[id,p]:a.parameters){
         if(!valid_id(id)|| (p.type!="string"&&p.type!="integer"&&p.type!="boolean") ||
            (p.type=="string"&&(!p.max_length||p.max_length>16384)) ||
-           (p.type=="integer"&&p.min>p.max))throw std::invalid_argument("invalid parameter schema");
+           (p.type=="integer"&&(p.min>p.max||p.step<=0)))throw std::invalid_argument("invalid parameter schema");
     }
     auto id=a.id;if(!actions_.emplace(id,std::move(a)).second)throw std::invalid_argument("duplicate action id");
 }
 void Kernel::seal(){
     assert_unsealed();for(const auto&[id,n]:nodes_){(void)id;if(!n.state_key.empty()&&!state_.contains(n.state_key))throw std::invalid_argument("unknown state binding");
-        for(const auto&a:n.actions)if(!actions_.contains(a))throw std::invalid_argument("unknown node action");}
+        for(const auto&a:n.actions)if(!actions_.contains(a))throw std::invalid_argument("unknown node action");
+        if(!n.visible_key.empty()&&(!state_.contains(n.visible_key)||state_.at(n.visible_key).type()!=n.visible_value.type()))throw std::invalid_argument("invalid visibility binding");
+        if(n.modal&&(!n.parent.empty()||n.visible_key.empty()))throw std::invalid_argument("modal must be a conditional root");
+        std::set<std::string> ancestors{id};
+        auto parent=n.parent;
+        while(!parent.empty()){
+            if(!nodes_.contains(parent)||!ancestors.insert(parent).second)throw std::invalid_argument("invalid node parent");
+            parent=nodes_.at(parent).parent;
+        }
+    }
     sealed_=true;history_.emplace_back(rev_,state_);
 }
 Json Kernel::projection(const State&s,const Session& session,const std::string& role)const{
     Json out=obj();out["nodes"]=list();out["actions"]=list();std::set<std::string> referenced;
+    std::string active_modal;
+    for(const auto&[id,n]:nodes_)if(n.modal&&s.at(n.visible_key)==n.visible_value)active_modal=id;
     for(const auto&[id,n]:nodes_){
         if(!role.empty()&&n.role!=role)continue;
         Json j=obj();j["id"]=id;j["role"]=n.role;j["label"]=n.label;j["label_trust"]="trusted_ui";j["actions"]=list();
+        if(!n.parent.empty())j["parent"]=n.parent;
+        bool visible=true;const Node* current=&n;std::string root=id;
+        while(current){
+            if(!current->visible_key.empty()&&s.at(current->visible_key)!=current->visible_value){visible=false;break;}
+            root=current->id;current=current->parent.empty()?nullptr:&nodes_.at(current->parent);
+        }
+        if(!active_modal.empty()&&root!=active_modal)visible=false;
+        j["visible"]=visible;j["focusable"]=n.focusable;if(n.modal)j["modal"]=true;
+        if(!n.description.empty())j["description"]=n.description;
         if(!n.state_key.empty()){j["value"]=s.at(n.state_key);j["value_trust"]=n.trusted_value?"trusted_ui":"untrusted_data";}
         for(const auto& aid:n.actions){j["actions"].append(aid);referenced.insert(aid);}
         out["nodes"].append(j);
@@ -90,8 +110,8 @@ Json Kernel::projection(const State&s,const Session& session,const std::string& 
         j["parameters"]=obj();
         for(const auto&[k,p]:a.parameters){
             Json schema=obj();schema["type"]=p.type;
-            if(p.type=="integer"){schema["min"]=p.min;schema["max"]=p.max;}
-            if(p.type=="string")schema["max_length"]=::Json::UInt64(p.max_length);
+            if(p.type=="integer"){schema["min"]=p.min;schema["max"]=p.max;schema["step"]=p.step;}
+            if(p.type=="string"){schema["max_length"]=::Json::UInt64(p.max_length);if(p.multiline)schema["multiline"]=true;}
             if(!p.choices.empty()){schema["enum"]=list();for(const auto&c:p.choices)schema["enum"].append(c);}
             j["parameters"][k]=schema;
         }
@@ -119,9 +139,9 @@ Error Kernel::validate(const Action&a,const Json&p)const{
         if(!p.isMember(k))return {"MISSING_PARAMETER",k,"Required parameter missing.",true};
         const auto&v=p[k];bool good=false;
         if(s.type=="boolean")good=v.isBool();
-        if(s.type=="integer")good=(v.type()==::Json::intValue||v.type()==::Json::uintValue)&&v.isInt()&&v.asInt()>=s.min&&v.asInt()<=s.max;
+        if(s.type=="integer")good=(v.type()==::Json::intValue||v.type()==::Json::uintValue)&&v.isInt()&&v.asInt()>=s.min&&v.asInt()<=s.max&&(v.asInt()==s.max||(static_cast<long long>(v.asInt())-s.min)%s.step==0);
         if(s.type=="string"){good=v.isString()&&v.asString().size()<=s.max_length;
-            if(good)good=safe_text(v.asString());
+            if(good)good=safe_text(v.asString(),s.multiline);
             if(good&&!s.choices.empty())good=std::find(s.choices.begin(),s.choices.end(),v.asString())!=s.choices.end();
         }
         if(!good)return {"INVALID_VALUE",k,"Value violates parameter schema.",true};
