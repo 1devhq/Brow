@@ -616,7 +616,13 @@ int run(App& app,int argc,char** argv){
             if(show_stats){auto st=c.stats();std::cout<<"Glyph uploads: "<<st.glyph_uploads<<" batches: "<<st.glyph_batches<<" atlas pages: "<<st.atlas_pages<<" geometry: "<<st.geometry_calls<<std::endl;}
             if(!timings.empty()){
                 std::sort(timings.begin(),timings.end());double total=0;for(double ms:timings)total+=ms;
-                std::cout<<"Draw+present wall time (ms): mean "<<total/timings.size()<<" p50 "<<timings[timings.size()/2]<<" p95 "<<timings[static_cast<std::size_t>((timings.size()-1)*0.95)]<<" (includes startup, no GPU timestamp queries)\n";
+                auto percentile=[&](double q){
+                    const double pos=q*(timings.size()-1);
+                    const auto lo=static_cast<std::size_t>(pos);
+                    const auto hi=std::min(lo+1,timings.size()-1);
+                    return std::lerp(timings[lo],timings[hi],pos-lo);
+                };
+                std::cout<<"Draw+present wall time (ms): mean "<<total/timings.size()<<" p50 "<<percentile(0.50)<<" p95 "<<percentile(0.95)<<" (includes startup, no GPU timestamp queries)\n";
             }
         }catch(const std::exception& e){std::cerr<<e.what()<<'\n';rc=1;}
         if(renderer)SDL_DestroyRenderer(renderer);
