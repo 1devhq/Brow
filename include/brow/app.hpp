@@ -1,39 +1,87 @@
 #pragma once
 #include "brow/core.hpp"
+#include "brow/layout.hpp"
 #include <string>
 #include <string_view>
 #include <vector>
 namespace brow {
-enum class WidgetKind { Label, Button, Toggle };
+enum class WidgetKind {
+    Label, Button, Toggle, Checkbox, Slider, Number, Text, Multiline, Select,
+    Radio, Tabs, Progress, List, Table, Tree, Chart, Separator,
+    Row, Column, Grid, Panel, Card, Scroll, Toolbar, Sidebar, Menu
+};
 struct Widget {
     WidgetKind kind;
     std::string id, label, state, action;
+    std::string parent;
+    std::vector<std::string> options;
+    int minimum=0, maximum=100, step=1;
+    float height=0; // 0 = natural size
+    unsigned columns=2;
+    std::string tooltip;
+    std::string visible_key;
+    Json visible_value;
 };
-// Single-threaded application builder. Register state/actions before seal/run.
+struct Theme {
+    unsigned background=0x10141b, surface=0x202834, border=0x394555,
+        text=0xeef4fd, muted=0x96a5b9, accent=0x7cebc8, danger=0xf77e8a;
+    float radius=8, gap=8, padding=12, motion=0.15f;
+    int font=16;
+    bool reduced_motion=false;
+    static Theme light();
+};
+struct Placement { std::size_t widget; Rect rect; };
+struct WidgetLayout { std::vector<Placement> placements; float height=0; };
+bool is_container(WidgetKind kind);
+bool is_interactive(WidgetKind kind);
+// Stateless layout: returns content coordinates, including offscreen rows.
+WidgetLayout layout_widgets(const std::vector<Widget>& widgets,const State& state,
+                            Rect viewport,const Theme& theme);
 class App {
 public:
     explicit App(std::string title);
     App& state(std::string key, Json value);
     App& action(Action action);
+    // Register a pure state setter with a typed parameter (default "value").
+    App& setter(std::string id,std::string caption,std::string state,Parameter schema,std::string param="value");
+    App& widget(Widget widget);
     App& label(std::string id, std::string caption, std::string state = {});
     App& button(std::string id, std::string caption, std::string action);
-    // Toggle action must accept a boolean parameter named "enabled".
     App& toggle(std::string id, std::string caption, std::string state, std::string action);
+    App& checkbox(std::string id,std::string caption,std::string state,std::string action);
+    App& slider(std::string id,std::string caption,std::string state,std::string action,int min=0,int max=100,int step=1);
+    App& number(std::string id,std::string caption,std::string state,std::string action,int min=0,int max=100,int step=1);
+    App& text(std::string id,std::string caption,std::string state,std::string action,bool multiline=false);
+    App& choice(WidgetKind kind,std::string id,std::string caption,std::string state,std::string action,std::vector<std::string> options);
+    App& progress(std::string id,std::string caption,std::string state,int min=0,int max=100);
+    App& data(WidgetKind kind,std::string id,std::string caption,std::string state);
+    App& begin(WidgetKind kind,std::string id,std::string caption={},unsigned columns=2);
+    App& begin_if(WidgetKind kind,std::string id,std::string caption,std::string key,Json value,unsigned columns=2);
+    App& end();
+    App& theme(Theme theme);
+    // Host-selected permissions for protocol requests; human interactions use
+    // the full local action session, but external effects remain blocked.
+    App& agent_actions(Session session);
     void seal();
     Json snapshot() const;
     Json activate(const std::string& id);
+    Json input(const std::string& id,Json value,std::uint64_t expected);
     Json request(std::string_view frame);
+    bool enabled(const Widget& widget) const;
     const std::vector<Widget>& widgets() const { return widgets_; }
     const Kernel& kernel() const { return kernel_; }
     const std::string& title() const { return title_; }
+    const Theme& theme() const { return theme_; }
 private:
-    App& add(Widget widget);
+    const Widget* find(const std::string& id) const;
     std::string title_;
     Kernel kernel_;
-    Session session_;
+    Session session_,agent_;
     std::vector<Widget> widgets_;
-    bool sealed_ = false;
+    std::map<std::string,std::map<std::string,Parameter>> action_parameters_;
+    std::vector<std::string> parents_;
+    Theme theme_;
+    bool sealed_=false, explicit_agent_=false;
 };
-// Native GUI or software screenshot. Returns process exit status.
-int run(App& app, int argc, char** argv);
+int run(App& app,int argc,char** argv);
 }

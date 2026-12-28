@@ -1,0 +1,95 @@
+# Brow widget API (experimental)
+
+Include `brow/app.hpp`. Link `Brow::ui` in a CMake application
+(`add_subdirectory(Brow)`); headless users can link `Brow::core`.
+See `examples/gallery.cpp` and `examples/counter.cpp`.
+
+```cpp
+brow::App app("Settings");
+brow::Parameter level{"integer", 0, 100};
+level.step = 5;
+app.state("volume", 50)
+   .setter("volume.set", "Set volume", "volume", level)
+   .begin(brow::WidgetKind::Card, "settings", "Audio")
+       .slider("volume", "Volume", "volume", "volume.set", 0, 100, 5)
+       .progress("meter", "Level", "volume")
+   .end();
+return brow::run(app, argc, argv);
+```
+
+## Widgets
+
+| API | Behaviour |
+| --- | --- |
+| label | Static text or state value |
+| button | Action with no parameters |
+| toggle, checkbox | Boolean binding; action parameter `enabled` |
+| slider, number | Integer binding; parameter `value`, matching range and step |
+| text | UTF-8 single line editing; action parameter `value` |
+| text(..., true) | Multiline draft; Enter inserts newline, Ctrl+Enter commits |
+| choice(Select) | Popup with wheel scrolling; string enum `value` |
+| choice(Radio/Tabs) | Segmented string choice; conditional groups can implement tab pages |
+| progress | Read-only bounded integer display |
+| data(List/Table/Tree/Chart) | Read-only arrays; table rows are arrays, tree rows may be objects with label/depth, chart values are numbers |
+| widget(Separator) | Visual divider |
+| begin/end | Row, Column, Grid, Panel, Card, Scroll, Toolbar, Sidebar, Menu containers |
+| begin_if/end | Conditional group; state key/value equality controls layout and semantic visibility |
+
+A `Widget` can specify a parent, minimum height, grid column count, tooltip,
+and condition with `visible_key` / `visible_value`. Container order is declaration
+order; IDs are unique. Rows and grids have equal-width cells; columns stack
+natural heights. The resizable application has a shared scrolling viewport
+with clipping; large data widgets render only visible rows (up to 100,000 rows).
+Scroll, Sidebar and Menu are styled containers, not independent scrollers,
+native menu bars or tree-navigation controls.
+
+## Interaction
+
+- Tab / Shift+Tab traverses visible enabled controls and scrolls them into view.
+- Enter / Space activates buttons, switches and checkboxes.
+- Arrow keys increment numeric controls and cycle choices. Mouse drag adjusts
+  sliders; number boxes use left/right halves to decrease/increase.
+- Selection popups accept mouse selection; scroll the popup for long lists.
+- Text drafts support UTF-8 codepoint cursor movement, Backspace/Delete,
+  Ctrl+A, Ctrl+C/V, Enter to commit, Escape or focus change to discard.
+  Commits use the revision from edit start; stale edits cannot overwrite state.
+- Mouse wheel and Page Up/Down scroll content.
+- Theme supplies background, foreground, border, accent, font size, spacing,
+  radius, hover easing and reduced-motion policy. `Theme::light()` is included.
+
+## Semantic contract
+
+Each registered widget creates a stable semantic node: id, role, label, parent,
+focusable, visible, optional description, bound value and actions. Data remains
+marked untrusted by default. Conditional visibility propagates through ancestors.
+Human and agent calls use the same revision and typed kernel. `setter()` creates
+a pure local-state action; custom `action()` handlers must remain deterministic
+and side-effect free. Registration and layout are static after seal. Configure
+`agent_actions(Session{...})` to limit agent mutations; if omitted the previous
+default grants registered local actions. Hiding a widget is not authorization.
+The kernel continues blocking external and irreversible actions.
+
+String parameters must explicitly opt into newlines with `multiline=true`.
+Integer action schemas now support `step` (default 1); maximum is always reachable.
+Choice schemas must supply matching enum choices. The renderer does not execute
+network, shell, or system operations. Do not bind secrets to semantic state.
+
+## Run and test
+
+`brow-gallery` launches native widgets, `--screenshot gallery.bmp` renders
+a software preview, `--agent` provides an independent JSONL session, not
+control of the live window. CTest includes kernel, app, widget contract,
+SDL input event, and screenshot tests.
+
+## Limits
+
+This is a reusable foundational toolkit, not yet a complete toolkit like Qt.
+No platform accessibility bridge (semantic tree is the foundation only),
+password/secret inputs, IME composition or text shaping, grapheme-aware caret,
+images/icons, native menu integration, modal dialogs, drag/drop, context menus,
+tooltips beyond the status hint, independent nested scroll areas, splitters,
+editable/sortable tables, expandable trees, notification queue, custom layout
+constraints, or Rust bindings. Tabs and radio groups have choice semantics
+rather than independent platform accessibility children. Charts are simple bars.
+Lists, trees, and tables are read-only; list painting is viewport-bounded but
+the semantic snapshot still includes the entire underlying bound array.

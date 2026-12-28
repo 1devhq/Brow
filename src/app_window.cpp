@@ -2,80 +2,338 @@
 #include "brow/ui.hpp"
 #include "brow/protocol.hpp"
 #include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 namespace brow {
 namespace {
-constexpr Color bg{16,20,27}, panel{32,40,52}, ink{238,244,253}, muted{150,165,185}, accent{124,235,200};
-Rect bounds(std::size_t i,int width){return {24,76+static_cast<float>(i)*52,std::max(1.f,width-48.f),44};}
-bool enabled(const Widget& w,const Json& snap){
+constexpr std::size_t none=std::numeric_limits<std::size_t>::max();
+Color color(unsigned n){return {static_cast<unsigned char>(n>>16),static_cast<unsigned char>(n>>8),static_cast<unsigned char>(n)};}
+Rect intersect(Rect a,Rect b){float x=std::max(a.x,b.x),y=std::max(a.y,b.y);return {x,y,std::max(0.f,std::min(a.x+a.w,b.x+b.w)-x),std::max(0.f,std::min(a.y+a.h,b.y+b.h)-y)};}
+std::string display(const Json& v){return v.isString()?v.asString():encode(v);}
+bool text_widget(WidgetKind k){return k==WidgetKind::Text||k==WidgetKind::Multiline;}
+bool segmented(WidgetKind k){return k==WidgetKind::Radio||k==WidgetKind::Tabs;}
+bool numeric(WidgetKind k){return k==WidgetKind::Slider||k==WidgetKind::Number;}
+bool read_enabled(const Widget& w,const Json& snap){
+    if(!is_interactive(w.kind))return false;
     for(const auto& a:snap["actions"])if(a["id"].asString()==w.action)return a["enabled"].asBool();
     return false;
 }
-void draw(App& app,Canvas& c,int width,int height,std::size_t focus,const std::string& error){
-    c.clear(bg);c.text(24,20,app.title(),26,ink,true);
-    const auto snap=app.snapshot();
-    for(std::size_t i=0;i<app.widgets().size();++i){
-        const auto& w=app.widgets()[i];auto r=bounds(i,width);
-        if(r.y+r.h>height-36)break;
-        const bool active=enabled(w,snap);
-        c.outline(r,8,i==focus&&active?accent:panel,panel);
-        std::string label=w.label;
-        if(!w.state.empty()){
-            const auto& v=app.kernel().state().at(w.state);
-            label+=": "+(v.isString()?v.asString():encode(v));
-        }
-        c.clip({r.x+8,r.y,r.w-16,r.h});c.text(r.x+12,r.y+11,label,17,w.kind==WidgetKind::Label||active?ink:muted);c.reset_clip();
+std::size_t previous_cp(std::string_view s,std::size_t i){if(i==0)return 0;--i;while(i>0&&(static_cast<unsigned char>(s[i])&0xc0)==0x80)--i;return i;}
+std::size_t next_cp(std::string_view s,std::size_t i){if(i>=s.size())return s.size();++i;while(i<s.size()&&(static_cast<unsigned char>(s[i])&0xc0)==0x80)++i;return i;}
+struct Window {
+    App& app; SDL_Window* window; int width,height;
+    float scroll=0,mx=-1,my=-1;
+    std::size_t focus=none,pressed=none,editing=none,popup=none,popup_first=0,cursor=0;
+    std::string draft,error;bool selected=false;
+    std::uint64_t edit_revision=0;
+    std::vector<Motion> hover;
+    WidgetLayout layout;
+    std::vector<bool> laid_out;
+    std::vector<Rect> geometry;
+    Json snap;
+    explicit Window(App& a,SDL_Window* w,int x,int y):app(a),window(w),width(x),height(y),hover(a.widgets().size()){refresh();}
+    const Theme& t()const{return app.theme();}
+    const Widget& widget(std::size_t i)const{return app.widgets()[i];}
+    const Json& value(const Widget& w)const{return app.kernel().state().at(w.state);}
+    Rect viewport()const{return {16,60,std::max(1.f,width-32.f),std::max(1.f,height-96.f)};}
+    float max_scroll()const{return std::max(0.f,layout.height-viewport().h);}
+    void refresh(){snap=app.snapshot();layout=layout_widgets(app.widgets(),app.kernel().state(),viewport(),t());scroll=std::clamp(scroll,0.f,max_scroll());laid_out.assign(app.widgets().size(),false);geometry.assign(app.widgets().size(),{});for(auto p:layout.placements){laid_out[p.widget]=true;geometry[p.widget]=p.rect;}if(focus!=none&&!laid_out[focus])focus=none;}
+    Rect rect(std::size_t i)const{if(i>=geometry.size()||!laid_out[i])return {};auto r=geometry[i];r.y-=scroll;return r;}
+    bool enabled(std::size_t i)const{return i<app.widgets().size()&&laid_out[i]&&read_enabled(widget(i),snap);}
+    void ensure_visible(std::size_t i){auto r=rect(i),v=viewport();if(r.y<v.y)scroll-=v.y-r.y;else if(r.y+r.h>v.y+v.h)scroll+=r.y+r.h-v.y-v.h;scroll=std::clamp(scroll,0.f,max_scroll());}
+    void result(const Json& j){error=j["ok"].asBool()?"":j["error"]["message"].asString();refresh();}
+    void set(std::size_t i,Json v){result(app.input(widget(i).id,std::move(v),app.kernel().revision()));}
+    void toggle(std::size_t i){result(app.activate(widget(i).id));}
+    void close_edit(bool commit){
+        if(editing==none)return;
+        if(commit){auto j=app.input(widget(editing).id,draft,edit_revision);result(j);if(!j["ok"].asBool())return;}
+        editing=none;selected=false;if(window)SDL_StopTextInput(window);
     }
-    c.text(24,height-28,error.empty()?"Revision "+std::to_string(app.kernel().revision()):error,13,muted);
+    void start_edit(std::size_t i){if(editing==i)return;close_edit(false);editing=i;draft=value(widget(i)).asString();cursor=draft.size();selected=false;edit_revision=app.kernel().revision();if(window)SDL_StartTextInput(window);}
+    void insert(std::string_view s){
+        if(editing==none)return;
+        std::string clean;for(unsigned char c:s){if(c>=32&&c!=127)clean+=static_cast<char>(c);else if(widget(editing).kind==WidgetKind::Multiline&&(c=='\n'||c=='\t'))clean+=static_cast<char>(c);}
+        if(selected){draft.clear();cursor=0;selected=false;}
+        if(draft.size()+clean.size()<=16384){draft.insert(cursor,clean);cursor+=clean.size();}
+    }
+    void advance(bool backwards){
+        popup=none;close_edit(false);auto n=app.widgets().size();if(!n)return;
+        for(std::size_t j=0;j<n;++j){focus=focus>=n?(backwards?n-1:0):(backwards?(focus+n-1)%n:(focus+1)%n);if(enabled(focus)){ensure_visible(focus);return;}}
+        focus=none;
+    }
+    void change_number(std::size_t i,int delta){
+        const auto& w=widget(i);long long cur=value(w).asInt(),lo=w.minimum,hi=w.maximum,step=w.step;
+        if(delta<0&&cur==hi&&(hi-lo)%step)cur=lo+((hi-lo)/step)*step;
+        else cur=std::clamp(cur+delta*step,lo,hi);
+        set(i,static_cast<int>(cur));
+    }
+    void slider(std::size_t i,float x){
+        const auto& w=widget(i);auto r=rect(i);
+        double f=std::clamp((x-r.x-12)/std::max(1.f,r.w-24),0.f,1.f);
+        long long span=static_cast<long long>(w.maximum)-w.minimum;
+        long long val=f>=1?w.maximum:std::min<long long>(w.maximum,static_cast<long long>(w.minimum)+std::llround(f*span/w.step)*w.step);
+        set(i,static_cast<int>(val));
+    }
+    void choose(std::size_t i,int delta){
+        const auto& w=widget(i);auto it=std::find(w.options.begin(),w.options.end(),value(w).asString());
+        int n=static_cast<int>(w.options.size()), index=it==w.options.end()?0:static_cast<int>(it-w.options.begin());
+        set(i,w.options[static_cast<std::size_t>((index+n+delta)%n)]);
+    }
+    Rect popup_box()const{
+        auto r=rect(popup);float h=29.f*static_cast<float>(std::min<std::size_t>(8,widget(popup).options.size()));
+        float y=std::clamp(r.y+r.h,60.f,std::max(60.f,height-36.f-h));return {r.x,y,r.w,h};
+    }
+    void activate(std::size_t i,float x){
+        const auto& w=widget(i);
+        switch(w.kind){
+        case WidgetKind::Text:case WidgetKind::Multiline:start_edit(i);break;
+        case WidgetKind::Slider:slider(i,x);break;
+        case WidgetKind::Number:change_number(i,x<rect(i).x+rect(i).w/2?-1:1);break;
+        case WidgetKind::Select:popup=i;popup_first=0;break;
+        case WidgetKind::Radio:case WidgetKind::Tabs:{
+            auto r=rect(i);auto f=std::clamp((x-r.x)/std::max(1.f,r.w),0.f,0.999999f);
+            set(i,w.options[static_cast<std::size_t>(f*w.options.size())]);break;}
+        default:toggle(i);break;
+        }
+    }
+    std::size_t hit(float x,float y)const{
+        if(!viewport().contains(x,y))return none;
+        for(auto it=layout.placements.rbegin();it!=layout.placements.rend();++it)if(enabled(it->widget)&&Rect{it->rect.x,it->rect.y-scroll,it->rect.w,it->rect.h}.contains(x,y))return it->widget;
+        return none;
+    }
+    bool animate(float dt){
+        bool changed=false;auto hot=hit(mx,my);
+        for(std::size_t i=0;i<hover.size();++i)changed|=hover[i].advance(i==hot?1.f:0.f,dt,t().motion,t().reduced_motion);
+        return changed;
+    }
+    void paint_data(Canvas& c,const Widget& w,Rect r,Rect v){
+        const auto& a=value(w);auto ink=color(t().text),muted=color(t().muted);
+        c.text(r.x+8,r.y+6,w.label,t().font,ink,true);
+        if(w.kind==WidgetKind::Chart){
+            float h=std::max(1.f,r.h-45),ww=std::max(1.f,r.w-16);double max=1,min=0;
+            const auto n=std::min(a.size(),128u);
+            for(unsigned i=0;i<n;++i)if(a[i].isNumeric()&&std::isfinite(a[i].asDouble())){max=std::max(max,a[i].asDouble());min=std::min(min,a[i].asDouble());}
+            for(unsigned i=0;i<n;++i)if(a[i].isNumeric()&&std::isfinite(a[i].asDouble())){
+                float baseline=r.y+r.h-8-static_cast<float>((0-min)/(max-min))*h;
+                float dy=static_cast<float>(a[i].asDouble()/(max-min))*h,bw=ww/static_cast<float>(n);
+                c.rounded({r.x+8+i*bw,std::min(baseline,baseline-dy),std::max(1.f,bw-3),std::abs(dy)},3,color(a[i].asDouble()<0?t().danger:t().accent));
+            }
+            return;
+        }
+        unsigned first=static_cast<unsigned>(std::max(0.f,std::floor((v.y-r.y-34)/24.f)));
+        unsigned last=std::min({a.size(),100000u,first+static_cast<unsigned>(v.h/24+3)});
+        for(unsigned i=first;i<last;++i){
+            float y=r.y+34+i*24.f;if(i%2==0)c.rect({r.x+4,y,r.w-8,24},mix(color(t().background),color(t().surface),0.5f));
+            const auto& row=a[i];
+            if(w.kind==WidgetKind::Table&&row.isArray()&&!row.empty()){
+                auto cols=std::min(row.size(),16u);float cw=(r.w-16)/cols;
+                for(unsigned j=0;j<cols;++j){c.clip(intersect(v,{r.x+8+j*cw,y,cw-3,24}));c.text(r.x+8+j*cw,y+3,display(row[j]),std::max(8,t().font-2),ink);}
+                c.clip(v);
+            }else{
+                float indent=0;std::string text=display(row);
+                if(w.kind==WidgetKind::Tree&&row.isObject()&&row["label"].isString()){
+                    text=row["label"].asString();if(row["depth"].isInt())indent=std::clamp(row["depth"].asInt(),0,12)*12.f;
+                }
+                c.text(r.x+8+indent,y+3,text,std::max(8,t().font-2),i==0&&w.kind==WidgetKind::Table?muted:ink);
+            }
+        }
+    }
+    void draw(Canvas& c){
+        auto bg=color(t().background),surface=color(t().surface),ink=color(t().text),muted=color(t().muted),accent=color(t().accent),border=color(t().border);
+        auto v=viewport();c.clear(bg);c.text(16,16,app.title(),26,ink,true);
+        for(auto p:layout.placements){
+            p.rect.y-=scroll;auto r=p.rect,clip=intersect(r,v);if(clip.w<=0||clip.h<=0)continue;
+            auto i=p.widget;const auto& w=widget(i);auto k=w.kind;
+            c.clip(clip);
+            if(is_container(k)){
+                if(k!=WidgetKind::Row&&k!=WidgetKind::Column&&k!=WidgetKind::Grid&&k!=WidgetKind::Toolbar){
+                    c.outline(r,t().radius,border,surface);c.text(r.x+t().padding,r.y+t().padding,w.label,t().font,ink,true);
+                }
+            }else if(k==WidgetKind::Separator)c.line(r.x,r.y+r.h/2,r.x+r.w,r.y+r.h/2,border);
+            else if(k==WidgetKind::List||k==WidgetKind::Table||k==WidgetKind::Tree||k==WidgetKind::Chart){c.rounded(r,t().radius,surface);paint_data(c,w,r,clip);}
+            else{
+                bool on=enabled(i);auto fill=mix(surface,accent,hover[i].value*0.11f);
+                c.outline(r,t().radius,i==focus&&on?accent:border,fill,i==focus&&on?2:1);
+                auto fg=(!on&&is_interactive(k))?muted:ink;
+                if(k==WidgetKind::Toggle||k==WidgetKind::Checkbox){
+                    c.text(r.x+12,r.y+11,w.label,t().font,fg);
+                    bool checked=value(w).asBool();Rect b{r.x+r.w-47,r.y+(r.h-22)/2,34,22};
+                    if(k==WidgetKind::Checkbox){b.x+=6;b.w=22;c.outline(b,4,checked?accent:border,checked?accent:bg);if(checked)c.text(b.x+4,b.y+1,"X",15,bg,true);}
+                    else{c.rounded(b,11,checked?accent:border);c.rounded({b.x+3+(checked?12:0),b.y+3,16,16},8,checked?bg:ink);}
+                }else if(k==WidgetKind::Slider||k==WidgetKind::Progress){
+                    auto n=value(w).asInt();float f=static_cast<float>((static_cast<double>(n)-w.minimum)/(static_cast<double>(w.maximum)-w.minimum));f=std::clamp(f,0.f,1.f);
+                    c.text(r.x+10,r.y+4,w.label+": "+std::to_string(n),std::max(8,t().font-2),fg);
+                    Rect track{r.x+12,r.y+r.h-13,std::max(0.f,r.w-24),5};c.rounded(track,3,border);c.rounded({track.x,track.y,track.w*f,5},3,accent);
+                    if(k==WidgetKind::Slider)c.rounded({track.x+track.w*f-5,track.y-3,10,11},5,fg);
+                }else if(segmented(k)){
+                    float cw=r.w/w.options.size();const auto current=value(w).asString();
+                    for(std::size_t j=0;j<w.options.size();++j){Rect cell{r.x+j*cw,r.y+20,cw,r.h-20};c.clip(intersect(clip,cell));if(w.options[j]==current)c.rounded(cell,4,accent);c.text(cell.x+5,cell.y+2,w.options[j],std::max(8,t().font-3),w.options[j]==current?bg:fg);}
+                    c.clip(clip);c.text(r.x+6,r.y+2,w.label,std::max(8,t().font-4),muted);
+                }else if(text_widget(k)){
+                    c.text(r.x+10,r.y+3,w.label,std::max(8,t().font-3),muted);
+                    std::string str=editing==i?draft:value(w).asString();
+                    if(editing==i&&selected)c.rect({r.x+7,r.y+20,r.w-14,r.h-23},mix(surface,accent,0.3f));
+                    std::size_t start=0;float y=r.y+20;
+                    // Show caret-containing line, clipping long lines horizontally.
+                    if(editing==i&&k==WidgetKind::Text){while(start<cursor&&c.measure(std::string_view(str).substr(start,cursor-start),t().font)>r.w-22)start=next_cp(str,start);}
+                    do{
+                        auto end=str.find('\n',start);if(end==std::string::npos)end=str.size();
+                        c.text(r.x+10,y,std::string_view(str).substr(start,end-start),t().font,fg);
+                        if(editing==i&&cursor>=start&&cursor<=end){float xx=r.x+10+c.measure(std::string_view(str).substr(start,cursor-start),t().font);c.line(xx,y,xx,y+t().font+2,accent);}
+                        if(end==str.size()||k==WidgetKind::Text)break;
+                        start=end+1;y+=t().font+4;
+                    }while(y<r.y+r.h);
+                }else{
+                    std::string label=w.label;
+                    if(!w.state.empty())label+=": "+display(value(w));
+                    if(k==WidgetKind::Number)label="-   "+label+"   +";
+                    if(k==WidgetKind::Select)label+="  v";
+                    c.text(r.x+10,r.y+11,label,t().font,fg,k==WidgetKind::Button);
+                }
+            }
+            c.reset_clip();
+        }
+        if(max_scroll()>0){float h=std::max(18.f,v.h*v.h/layout.height);c.rounded({width-9.f,v.y+(v.h-h)*scroll/max_scroll(),4,h},2,accent);}
+        if(popup!=none){auto box=popup_box();c.outline(box,4,accent,bg);auto& w=widget(popup);
+            for(std::size_t j=0;j<8&&popup_first+j<w.options.size();++j){Rect r{box.x,box.y+29.f*j,box.w,29};auto& option=w.options[popup_first+j];c.clip(r);if(r.contains(mx,my))c.rect(r,surface);c.text(r.x+8,r.y+5,option,t().font,option==value(w).asString()?accent:ink);c.reset_clip();}
+        }else{
+            auto i=hit(mx,my);if(i!=none&&!widget(i).tooltip.empty()){
+                auto tip=widget(i).tooltip;c.clip({16,height-33.f,width-32.f,31});c.text(16,height-30.f,tip,13,muted);c.reset_clip();return;
+            }
+        }
+        c.clip({16,height-33.f,width-32.f,31});c.text(16,height-30.f,error.empty()?"Revision "+std::to_string(app.kernel().revision()):error,13,error.empty()?muted:color(t().danger));c.reset_clip();
+    }
+    bool event(SDL_Event& e){
+        if(e.type==SDL_EVENT_MOUSE_MOTION){mx=e.motion.x;my=e.motion.y;if(pressed!=none&&widget(pressed).kind==WidgetKind::Slider&&enabled(pressed))slider(pressed,mx);return true;}
+        if(e.type==SDL_EVENT_MOUSE_WHEEL){if(popup!=none){auto n=widget(popup).options.size();auto max=n>8?n-8:0;auto offset=static_cast<long long>(popup_first)-(e.wheel.y>0?1:-1);popup_first=static_cast<std::size_t>(std::clamp(offset,0ll,static_cast<long long>(max)));}else scroll=std::clamp(scroll-e.wheel.y*48.f,0.f,max_scroll());return true;}
+        if(e.type==SDL_EVENT_MOUSE_BUTTON_DOWN&&e.button.button==SDL_BUTTON_LEFT){
+            mx=e.button.x;my=e.button.y;
+            if(popup!=none){auto b=popup_box();auto p=popup;popup=none;if(b.contains(mx,my)){auto idx=popup_first+static_cast<std::size_t>((my-b.y)/29);if(idx<widget(p).options.size())set(p,widget(p).options[idx]);}return true;}
+            pressed=hit(mx,my);if(editing!=pressed)close_edit(false);focus=pressed;
+            if(pressed!=none&&widget(pressed).kind==WidgetKind::Slider)slider(pressed,mx);
+            return true;
+        }
+        if(e.type==SDL_EVENT_MOUSE_BUTTON_UP&&e.button.button==SDL_BUTTON_LEFT){
+            auto i=hit(e.button.x,e.button.y);if(i!=none&&i==pressed&&widget(i).kind!=WidgetKind::Slider)activate(i,e.button.x);pressed=none;return true;
+        }
+        if(e.type==SDL_EVENT_TEXT_INPUT&&editing!=none){insert(e.text.text);return true;}
+        if(e.type==SDL_EVENT_WINDOW_FOCUS_LOST){pressed=none;popup=none;close_edit(false);return true;}
+        if(e.type!=SDL_EVENT_KEY_DOWN)return false;
+        auto key=e.key.key;bool ctrl=(e.key.mod&SDL_KMOD_CTRL)!=0;
+        if(key==SDLK_TAB){advance((e.key.mod&SDL_KMOD_SHIFT)!=0);return true;}
+        if(editing!=none){
+            if(key==SDLK_ESCAPE){close_edit(false);return true;}
+            if(key==SDLK_RETURN){if(widget(editing).kind==WidgetKind::Multiline&&!ctrl)insert("\n");else close_edit(true);return true;}
+            if(ctrl&&key==SDLK_A){selected=true;return true;}
+            if(ctrl&&key==SDLK_C){if(selected)SDL_SetClipboardText(draft.c_str());return true;}
+            if(ctrl&&key==SDLK_V){char* text=SDL_GetClipboardText();if(text){insert(text);SDL_free(text);}return true;}
+            if(key==SDLK_BACKSPACE||key==SDLK_DELETE){
+                if(selected){draft.clear();cursor=0;selected=false;}
+                else if(key==SDLK_BACKSPACE){auto p=previous_cp(draft,cursor);draft.erase(p,cursor-p);cursor=p;}
+                else draft.erase(cursor,next_cp(draft,cursor)-cursor);
+                return true;
+            }
+            if(key==SDLK_LEFT||key==SDLK_RIGHT||key==SDLK_HOME||key==SDLK_END){selected=false;cursor=key==SDLK_LEFT?previous_cp(draft,cursor):key==SDLK_RIGHT?next_cp(draft,cursor):key==SDLK_HOME?0:draft.size();return true;}
+            return false;
+        }
+        if(popup!=none&&key==SDLK_ESCAPE){popup=none;return true;}
+        if(key==SDLK_PAGEUP||key==SDLK_PAGEDOWN){scroll=std::clamp(scroll+(key==SDLK_PAGEUP?-1:1)*viewport().h,0.f,max_scroll());return true;}
+        if(!enabled(focus))return false;
+        auto k=widget(focus).kind;
+        if(key==SDLK_LEFT||key==SDLK_RIGHT||key==SDLK_UP||key==SDLK_DOWN){
+            int delta=key==SDLK_LEFT||key==SDLK_UP?-1:1;
+            if(numeric(k)&&(key==SDLK_UP||key==SDLK_DOWN))delta=-delta;
+            if(numeric(k))change_number(focus,delta);
+            else if(k==WidgetKind::Select||segmented(k))choose(focus,delta);
+            else return false;
+            return true;
+        }
+        if(!e.key.repeat&&(key==SDLK_RETURN||key==SDLK_SPACE)){
+            if(popup!=none){popup=none;return true;}
+            if(text_widget(k))start_edit(focus);
+            else if(k==WidgetKind::Select){popup=focus;popup_first=0;}
+            else if(!numeric(k)&&!segmented(k))toggle(focus);
+            return true;
+        }
+        return false;
+    }
+};
 }
+#ifdef BROW_WIDGET_TESTING
+int widget_input_smoke_test(){
+    App app("Input test");
+    Parameter str{"string"};str.max_length=40;Parameter options=str;options.choices={"A","B"};
+    app.state("b",false).state("s","").state("pick","A")
+       .setter("b.set","Set","b",{"boolean"},"enabled")
+       .setter("s.set","Set","s",str).setter("p.set","Set","pick",options)
+       .checkbox("b","Check","b","b.set")
+       .text("s","Text","s","s.set")
+       .choice(WidgetKind::Select,"p","Select","pick","p.set",options.choices);
+    app.seal();
+    Window w(app,nullptr,800,600);
+    auto click=[&](float x,float y){
+        SDL_Event e{};e.type=SDL_EVENT_MOUSE_BUTTON_DOWN;e.button.button=SDL_BUTTON_LEFT;e.button.x=x;e.button.y=y;w.event(e);
+        e.type=SDL_EVENT_MOUSE_BUTTON_UP;w.event(e);
+    };
+    auto key=[&](SDL_Keycode code){SDL_Event e{};e.type=SDL_EVENT_KEY_DOWN;e.key.key=code;w.event(e);};
+    auto a=w.rect(0);click(a.x+4,a.y+4);
+    if(!app.kernel().state().at("b").asBool())return 1;
+    key(SDLK_TAB);key(SDLK_RETURN);
+    SDL_Event input{};input.type=SDL_EVENT_TEXT_INPUT;input.text.text="hello";w.event(input);key(SDLK_RETURN);
+    if(app.kernel().state().at("s").asString()!="hello")return 2;
+    auto b=w.rect(2);click(b.x+5,b.y+5);
+    if(w.popup==none)return 3;
+    auto p=w.popup_box();click(p.x+4,p.y+35);
+    if(app.kernel().state().at("pick").asString()!="B")return 4;
+    return 0;
 }
+#endif
+
 int run(App& app,int argc,char** argv){
     try{
         app.seal();
         if(argc==2&&std::string(argv[1])=="--agent"){
-            std::string line;while(std::getline(std::cin,line))std::cout<<encode(app.request(line))<<std::endl;return 0;
+            std::string line;bool oversize=false;char ch;
+            auto flush=[&](){std::cout<<encode(oversize?failure({"FRAME_TOO_LARGE","","Max frame size is 65536 bytes."},app.kernel().revision()):app.request(line))<<std::endl;line.clear();oversize=false;};
+            while(std::cin.get(ch)){if(ch=='\n')flush();else if(line.size()<max_frame&&!oversize)line+=ch;else oversize=true;}
+            if(!line.empty()||oversize)flush();return 0;
         }
         bool screenshot=argc==3&&std::string(argv[1])=="--screenshot";
         if(argc!=1&&!screenshot)throw std::invalid_argument("Usage: app [--agent | --screenshot FILE.bmp]");
-        if(app.widgets().size()>18)throw std::invalid_argument("Prototype window supports up to 18 widgets");
-        int width=640,height=std::max(320,120+static_cast<int>(app.widgets().size())*52);
+        int width=1000,height=760;
         if(!SDL_Init(screenshot?0:SDL_INIT_VIDEO))throw std::runtime_error(SDL_GetError());
-        SDL_Window* window=nullptr;SDL_Surface* surface=nullptr;SDL_Renderer* renderer=nullptr;
-        int rc=0;
+        SDL_Window* window=nullptr;SDL_Surface* surface=nullptr;SDL_Renderer* renderer=nullptr;int rc=0;
         try{
             if(screenshot){surface=SDL_CreateSurface(width,height,SDL_PIXELFORMAT_RGBA32);if(surface)renderer=SDL_CreateSoftwareRenderer(surface);}
-            else if(SDL_CreateWindowAndRenderer(app.title().c_str(),width,height,SDL_WINDOW_HIGH_PIXEL_DENSITY,&window,&renderer)){SDL_SetRenderVSync(renderer,1);}
+            else if(SDL_CreateWindowAndRenderer(app.title().c_str(),width,height,SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY,&window,&renderer)){SDL_SetWindowMinimumSize(window,480,320);SDL_SetRenderVSync(renderer,1);}
             if(!renderer)throw std::runtime_error(SDL_GetError());
             if(!SDL_SetRenderLogicalPresentation(renderer,width,height,SDL_LOGICAL_PRESENTATION_LETTERBOX))throw std::runtime_error(SDL_GetError());
-            Canvas c(renderer);std::size_t focus=app.widgets().size();std::string error;
-            auto advance=[&](bool reverse){
-                const auto n=app.widgets().size();if(!n)return;
-                auto snap=app.snapshot();
-                for(std::size_t j=0;j<n;++j){focus=focus>=n?(reverse?n-1:0):(reverse?(focus+n-1)%n:(focus+1)%n);if(enabled(app.widgets()[focus],snap))return;}
-                focus=n;
-            };
-            auto activate=[&](){if(focus>=app.widgets().size())return;auto result=app.activate(app.widgets()[focus].id);error=result["ok"].asBool()?"":result["error"]["message"].asString();};
-            advance(false);draw(app,c,width,height,focus,error);SDL_RenderPresent(renderer);
+            Canvas c(renderer);Window ui(app,window,width,height);ui.advance(false);ui.draw(c);SDL_RenderPresent(renderer);
             if(screenshot){if(!SDL_SaveBMP(surface,argv[2]))throw std::runtime_error(SDL_GetError());}
             else{
-                SDL_Event e;bool running=true;
-                while(running&&SDL_WaitEvent(&e)){
-                    if(e.type==SDL_EVENT_QUIT||e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED)break;
-                    SDL_ConvertEventToRenderCoordinates(renderer,&e);
-                    if(e.type==SDL_EVENT_MOUSE_BUTTON_UP&&e.button.button==SDL_BUTTON_LEFT){
-                        auto snap=app.snapshot();
-                        for(std::size_t i=0;i<app.widgets().size();++i)if(bounds(i,width).contains(e.button.x,e.button.y)&&enabled(app.widgets()[i],snap)){focus=i;activate();break;}
-                    }else if(e.type==SDL_EVENT_KEY_DOWN&&!e.key.repeat){
-                        if(e.key.key==SDLK_TAB)advance((e.key.mod&SDL_KMOD_SHIFT)!=0);
-                        else if(e.key.key==SDLK_RETURN||e.key.key==SDLK_SPACE){if(focus<app.widgets().size()&&enabled(app.widgets()[focus],app.snapshot()))activate();}
-                        else if(e.key.key==SDLK_ESCAPE)running=false;
+                bool running=true,animating=false;auto prev=SDL_GetTicks();
+                while(running){
+                    SDL_Event e;bool dirty=false;
+                    if(SDL_WaitEventTimeout(&e,animating?16:250)){
+                        do{
+                            if(e.type==SDL_EVENT_QUIT||e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED){running=false;break;}
+                            if(e.type==SDL_EVENT_WINDOW_RESIZED||e.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED){
+                                SDL_GetWindowSize(window,&ui.width,&ui.height);SDL_SetRenderLogicalPresentation(renderer,ui.width,ui.height,SDL_LOGICAL_PRESENTATION_LETTERBOX);ui.popup=none;ui.refresh();dirty=true;
+                            }
+                            SDL_ConvertEventToRenderCoordinates(renderer,&e);dirty=ui.event(e)||dirty||e.type==SDL_EVENT_WINDOW_EXPOSED;
+                        }while(SDL_PollEvent(&e));
                     }
-                    draw(app,c,width,height,focus,error);SDL_RenderPresent(renderer);
+                    auto now=SDL_GetTicks();animating=ui.animate(static_cast<float>(now-prev)/1000.f);prev=now;
+                    if(running&&(dirty||animating)){ui.draw(c);SDL_RenderPresent(renderer);}
                 }
             }
         }catch(const std::exception& e){std::cerr<<e.what()<<'\n';rc=1;}
-        if(renderer)SDL_DestroyRenderer(renderer);if(surface)SDL_DestroySurface(surface);if(window)SDL_DestroyWindow(window);SDL_Quit();return rc;
+        if(renderer)SDL_DestroyRenderer(renderer);
+        if(surface)SDL_DestroySurface(surface);
+        if(window)SDL_DestroyWindow(window);
+        SDL_Quit();return rc;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
 }

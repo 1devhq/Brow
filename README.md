@@ -73,12 +73,14 @@ Windows font files rather than Fontconfig. Standalone `brow-agent.exe` uses
 the same JSONL protocol. Live Studio agent sockets are Linux-only; Windows
 rejects `--agent-socket` explicitly until a secured local transport is implemented.
 The Windows CI job builds and tests the port, including the software renderer.
+Run `build/Release/brow-gallery.exe` to explore the widget catalog.
 
 ## Write an application
 
 Brow now has an experimental reusable C++ application builder, not just Studio.
 See [the counter example](examples/counter.cpp) for state, typed actions,
-bound labels, buttons and switches. Mouse and keyboard activation use the same
+bound labels, buttons and switches. The [widget gallery](examples/gallery.cpp)
+showcases the expanded catalog. Mouse and keyboard activation use the same
 kernel as JSONL requests.
 
 After building, run `brow-counter` (Windows: `build/Release/brow-counter.exe`).
@@ -88,8 +90,8 @@ running GUI.
 
 For an external CMake project, add Brow as a subdirectory and link your executable
 to `Brow::ui` (GUI build enabled). Include `brow/app.hpp`.
-The current builder uses a fixed vertical layout of at most 18 widgets;
-text editing, scrolling, nested layouts and Rust bindings are not yet available.
+See [Widget API](docs/WIDGETS.md) for the nested layout system, typed controls, themes,
+conditional groups, input handling and current limitations. Rust bindings are not yet available.
 
 ## Agent workflow
 

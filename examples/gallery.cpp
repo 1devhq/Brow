@@ -1,0 +1,61 @@
+#include "brow/app.hpp"
+#include <string>
+using namespace brow;
+int main(int argc,char** argv){
+    App app("Brow Widget Gallery");
+    Parameter range{"integer",0,100};range.step=5;
+    Parameter str{"string"};str.max_length=160;
+    Parameter notes=str;notes.max_length=2048;notes.multiline=true;
+    Parameter choices=str;choices.choices={"System","Light","Dark"};
+    brow::Json rows(::Json::arrayValue),tree(::Json::arrayValue),bars(::Json::arrayValue),list(::Json::arrayValue);
+    for(int i=0;i<80;++i){
+        brow::Json row(::Json::arrayValue);row.append("Process "+std::to_string(i+1));row.append(i*3);row.append("Ready");rows.append(row);
+        list.append("Item "+std::to_string(i+1));
+    }
+    for(int i=0;i<6;++i){brow::Json row(::Json::objectValue);row["label"]="Node "+std::to_string(i+1);row["depth"]=i%3;tree.append(row);}
+    for(int n:{2,6,12,-5,10,18,-3,16})bars.append(n);
+    app.state("volume",50).state("enabled",true).state("check",false).state("name","Brow")
+       .state("notes","Type here").state("choice","System").state("radio","System").state("tab","Light")
+       .state("rows",rows).state("list",list).state("tree",tree).state("chart",bars)
+       .setter("volume.set","Set volume","volume",range)
+       .setter("enabled.set","Toggle","enabled",{"boolean"},"enabled")
+       .setter("check.set","Check","check",{"boolean"},"enabled")
+       .setter("name.set","Set name","name",str)
+       .setter("notes.set","Set notes","notes",notes)
+       .setter("choice.set","Choose","choice",choices)
+       .setter("radio.set","Radio","radio",choices)
+       .setter("tab.set","Tab","tab",choices)
+       .action({"reset","Reset volume",Effect::LocalWrite,{},{},[](State& s,const brow::Json&)->Error{s["volume"]=50;return {};}})
+       .begin(WidgetKind::Toolbar,"toolbar","Tools")
+          .button("reset.button","Reset volume","reset")
+          .label("status","Current volume","volume")
+       .end()
+       .begin(WidgetKind::Grid,"gallery","Gallery",2)
+          .begin(WidgetKind::Card,"controls","Controls")
+             .toggle("enable","Enabled","enabled","enabled.set")
+             .checkbox("check","Checkbox","check","check.set")
+             .slider("slider","Volume","volume","volume.set",0,100,5)
+             .number("number","Level","volume","volume.set",0,100,5)
+             .progress("progress","Progress","volume")
+          .end()
+          .begin(WidgetKind::Card,"inputs","Inputs")
+             .text("name","Name","name","name.set")
+             .text("notes","Notes (Ctrl+Enter commits)","notes","notes.set",true)
+             .choice(WidgetKind::Select,"select","Theme preference","choice","choice.set",choices.choices)
+             .choice(WidgetKind::Radio,"radio","Radio group","radio","radio.set",choices.choices)
+             .choice(WidgetKind::Tabs,"tabs","Tab selection","tab","tab.set",choices.choices)
+             .begin_if(WidgetKind::Panel,"panel.system","System page","tab","System").label("system.info","Follow system preference").end()
+             .begin_if(WidgetKind::Panel,"panel.light","Light page","tab","Light").label("light.info","Light appearance selected").end()
+             .begin_if(WidgetKind::Panel,"panel.dark","Dark page","tab","Dark").label("dark.info","Dark appearance selected").end()
+          .end()
+          .begin(WidgetKind::Card,"chart.card","Chart")
+             .data(WidgetKind::Chart,"chart","Sample values","chart")
+             .data(WidgetKind::Tree,"tree","Tree (read only)","tree")
+          .end()
+          .begin(WidgetKind::Card,"table.card","Data")
+             .data(WidgetKind::Table,"table","Processes / ID / Status","rows")
+          .end()
+       .end()
+       .data(WidgetKind::List,"list","List","list");
+    return run(app,argc,argv);
+}

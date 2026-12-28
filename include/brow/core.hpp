@@ -22,12 +22,18 @@ struct Node {
     std::string id, role, label, state_key;
     std::vector<std::string> actions;
     bool trusted_value = false; // Domain/user data is untrusted by default.
+    std::string parent; // Empty means root.
+    bool focusable = false;
+    std::string description, visible_key;
+    Json visible_value;
 };
 struct Parameter {
     std::string type;
     int min = 0, max = 0;
     std::size_t max_length = 0;
     std::vector<std::string> choices;
+    bool multiline = false;
+    int step = 1;
 };
 struct Action {
     std::string id, label;

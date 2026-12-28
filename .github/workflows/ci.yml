@@ -26,4 +26,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: brow-windows-screenshot
-          path: build/brow-test.bmp
+          path: |
+            build/brow-test.bmp
+            build/brow-gallery.bmp
+            build/brow-counter.bmp
