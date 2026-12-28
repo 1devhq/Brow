@@ -10,6 +10,13 @@ enum class WidgetKind {
     Radio, Tabs, Progress, List, Table, Tree, Chart, Separator,
     Row, Column, Grid, Panel, Card, Scroll, Toolbar, Sidebar, Menu, Dialog, Icon, Image, Keybind
 };
+enum class Align { Stretch, Start, Center, End };
+struct LayoutStyle {
+    float min_width=0, max_width=0, weight=1, min_height=0;
+    float gap=-1, padding=-1, responsive_cell=0;
+    Align align=Align::Stretch; // Child position within its horizontal cell.
+    Align justify=Align::Start; // Container position of unused row space.
+};
 struct Widget {
     WidgetKind kind;
     std::string id, label, state, action;
@@ -22,6 +29,7 @@ struct Widget {
     std::string visible_key;
     Json visible_value;
     std::string asset; // Icon glyph or developer-supplied local BMP filename.
+    LayoutStyle layout;
 };
 struct Theme {
     unsigned background=0x10141b, surface=0x202834, border=0x394555,
@@ -29,7 +37,11 @@ struct Theme {
     float radius=8, gap=8, padding=12, motion=0.15f;
     int font=16;
     bool reduced_motion=false;
+    float control_height=40, row_height=24, focus_width=2;
     static Theme light();
+    static Theme from_json(const Json& value);
+    Json to_json() const;
+    void validate() const;
 };
 struct Placement { std::size_t widget; Rect rect; };
 struct WidgetLayout { std::vector<Placement> placements; float height=0; };
@@ -63,6 +75,7 @@ public:
     App& image(std::string id,std::string caption,std::string path,float height=160);
     App& keybind(std::string id,std::string caption,std::string state,std::string action);
     App& theme(Theme theme);
+    App& layout(std::string id,LayoutStyle style);
     // Host-selected permissions for protocol requests; human interactions use
     // the full local action session, but external effects remain blocked.
     App& agent_actions(Session session);

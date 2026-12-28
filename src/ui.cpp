@@ -95,7 +95,48 @@ struct Canvas::Impl{
     // FT_New_Memory_Face borrows these bytes until FT_Done_Face.
     std::array<std::vector<unsigned char>,3> font_bytes;
 #endif
-    struct Glyph{SDL_Texture* tex=nullptr;int w=0,h=0,left=0,top=0;float advance=0;};
+    static constexpr int atlas_size=1024,max_pages=4;
+    struct Glyph{SDL_Texture* tex=nullptr;int x=0,y=0,w=0,h=0,left=0,top=0;float advance=0;bool rasterized=false;};
+    struct Page{SDL_Texture* tex=nullptr;int x=1,y=1,row=0;};
+    std::vector<Page> pages;
+    RenderStats counts;
+    std::vector<SDL_Vertex> vertices;
+    std::vector<int> indices;
+    SDL_Texture* pending=nullptr;
+    void flush(){
+        if(!vertices.empty()){SDL_RenderGeometry(r,pending,vertices.data(),static_cast<int>(vertices.size()),indices.data(),static_cast<int>(indices.size()));++counts.glyph_batches;vertices.clear();indices.clear();}
+        pending=nullptr;
+    }
+    void reset_atlas(){
+        flush();for(auto& p:pages)SDL_DestroyTexture(p.tex);pages.clear();
+        for(auto& [key,g]:glyphs){(void)key;g.tex=nullptr;g.rasterized=false;}
+    }
+    Page* allocate(int w,int h){
+        if(w+2>atlas_size||h+2>atlas_size)return nullptr;
+        for(auto& p:pages){
+            if(p.x+w+1>atlas_size){p.x=1;p.y+=p.row;p.row=0;}
+            if(p.y+h+1<=atlas_size)return &p;
+        }
+        if(pages.size()>=max_pages)reset_atlas();
+        auto* tex=SDL_CreateTexture(r,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,atlas_size,atlas_size);
+        if(!tex)return nullptr;
+        std::vector<unsigned char> blank(static_cast<std::size_t>(atlas_size)*atlas_size*4,255);
+        for(std::size_t i=3;i<blank.size();i+=4)blank[i]=0;
+        if(!SDL_UpdateTexture(tex,nullptr,blank.data(),atlas_size*4)){SDL_DestroyTexture(tex);return nullptr;}
+        SDL_SetTextureBlendMode(tex,SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(tex,SDL_SCALEMODE_LINEAR);
+        pages.push_back({tex});return &pages.back();
+    }
+    void quad(const Glyph& g,float x,float y,Color c){
+        if(!g.tex)return;
+        if(pending!=g.tex||vertices.size()>=16384)flush();
+        pending=g.tex;
+        float u=g.x/float(atlas_size),v=g.y/float(atlas_size),u2=(g.x+g.w)/float(atlas_size),v2=(g.y+g.h)/float(atlas_size);
+        SDL_FColor col{c.r/255.f,c.g/255.f,c.b/255.f,c.a/255.f};
+        int i=static_cast<int>(vertices.size());
+        vertices.insert(vertices.end(),{{{x,y},col,{u,v}},{{x+g.w,y},col,{u2,v}},{{x+g.w,y+g.h},col,{u2,v2}},{{x,y+g.h},col,{u,v2}}});
+        indices.insert(indices.end(),{i,i+1,i+2,i,i+2,i+3});
+    }
     struct Bitmap {SDL_Texture* tex=nullptr;int w=0,h=0;};
     std::map<std::string,Bitmap> bitmaps;
     std::map<std::tuple<int,int,unsigned>,Glyph> glyphs;
@@ -119,28 +160,47 @@ struct Canvas::Impl{
         }catch(...){for(auto f:faces)if(f)FT_Done_Face(f);FT_Done_FreeType(library);throw;}
         SDL_SetRenderDrawBlendMode(r,SDL_BLENDMODE_BLEND);
     }
-    ~Impl(){for(auto& [key,b]:bitmaps){(void)key;if(b.tex)SDL_DestroyTexture(b.tex);}for(auto&[key,g]:glyphs){(void)key;if(g.tex)SDL_DestroyTexture(g.tex);}for(auto f:faces)if(f)FT_Done_Face(f);if(library)FT_Done_FreeType(library);}
-    Glyph& glyph(int face,int px,unsigned cp){
-        const auto key=std::make_tuple(face,px,cp);auto it=glyphs.find(key);if(it!=glyphs.end())return it->second;
-        if(glyphs.size()>=4096){for(auto&[k,g]:glyphs){(void)k;if(g.tex)SDL_DestroyTexture(g.tex);}glyphs.clear();}
-        Glyph g;auto f=faces[face];FT_Set_Pixel_Sizes(f,0,px);
+    ~Impl(){reset_atlas();for(auto& [key,b]:bitmaps){(void)key;if(b.tex)SDL_DestroyTexture(b.tex);}for(auto f:faces)if(f)FT_Done_Face(f);if(library)FT_Done_FreeType(library);}
+    Glyph& glyph(int face,int px,unsigned cp,bool draw=false){
+        const auto key=std::make_tuple(face,px,cp);
+        auto it=glyphs.find(key);
+        auto f=faces[face];
+        if(it==glyphs.end()){
+            if(glyphs.size()>=16384){reset_atlas();glyphs.clear();}
+            Glyph g;FT_Set_Pixel_Sizes(f,0,px);
+            if(!FT_Load_Char(f,cp,FT_LOAD_DEFAULT))g.advance=f->glyph->advance.x/64.0f;
+            it=glyphs.emplace(key,g).first;
+        }
+        auto& g=it->second;
+        if(!draw||g.rasterized)return g;
+        FT_Set_Pixel_Sizes(f,0,px);
         if(!FT_Load_Char(f,cp,FT_LOAD_RENDER)){
-            auto slot=f->glyph;g.w=static_cast<int>(slot->bitmap.width);g.h=static_cast<int>(slot->bitmap.rows);g.left=slot->bitmap_left;g.top=slot->bitmap_top;g.advance=slot->advance.x/64.0f;
+            auto slot=f->glyph;g.w=static_cast<int>(slot->bitmap.width);g.h=static_cast<int>(slot->bitmap.rows);g.left=slot->bitmap_left;g.top=slot->bitmap_top;
             if(g.w>0&&g.h>0&&slot->bitmap.pixel_mode==FT_PIXEL_MODE_GRAY){
-                std::vector<unsigned char> rgba(static_cast<std::size_t>(g.w)*g.h*4,255);
-                for(int y=0;y<g.h;++y)for(int x=0;x<g.w;++x){
-                    const auto*row=slot->bitmap.buffer+(slot->bitmap.pitch>=0?y:(g.h-1-y))*std::abs(slot->bitmap.pitch);
-                    rgba[(static_cast<std::size_t>(y)*g.w+x)*4+3]=row[x];
+                auto* p=allocate(g.w,g.h);
+                if(p){
+                    std::vector<unsigned char> rgba(static_cast<std::size_t>(g.w)*g.h*4,255);
+                    for(int y=0;y<g.h;++y)for(int x=0;x<g.w;++x){
+                        const auto* row=slot->bitmap.buffer+(slot->bitmap.pitch>=0?y:(g.h-1-y))*std::abs(slot->bitmap.pitch);
+                        rgba[(static_cast<std::size_t>(y)*g.w+x)*4+3]=row[x];
+                    }
+                    SDL_Rect region{p->x,p->y,g.w,g.h};
+                    // Flush queued draws before modifying the same texture.
+                    if(pending==p->tex)flush();
+                    if(SDL_UpdateTexture(p->tex,&region,rgba.data(),g.w*4)){
+                        g.tex=p->tex;g.x=p->x;g.y=p->y;++counts.glyph_uploads;
+                        p->x+=g.w+2;p->row=std::max(p->row,g.h+2);
+                    }
                 }
-                g.tex=SDL_CreateTexture(r,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,g.w,g.h);
-                if(g.tex){SDL_UpdateTexture(g.tex,nullptr,rgba.data(),g.w*4);SDL_SetTextureBlendMode(g.tex,SDL_BLENDMODE_BLEND);}
             }
         }
-        return glyphs.emplace(key,g).first->second;
+        g.rasterized=true;return g;
     }
 };
 Canvas::Canvas(SDL_Renderer*r):impl_(std::make_unique<Impl>(r)){}
 Canvas::~Canvas()=default;
+RenderStats Canvas::stats()const{auto out=impl_->counts;out.atlas_pages=static_cast<unsigned>(impl_->pages.size());return out;}
+void Canvas::reset_stats(){impl_->counts={};}
 void Canvas::clear(Color c){SDL_SetRenderDrawColor(impl_->r,c.r,c.g,c.b,c.a);SDL_RenderClear(impl_->r);}
 void Canvas::rect(Rect a,Color c){SDL_SetRenderDrawColor(impl_->r,c.r,c.g,c.b,c.a);SDL_FRect r{a.x,a.y,a.w,a.h};SDL_RenderFillRect(impl_->r,&r);}
 void Canvas::rounded(Rect b,float radius,Color c){
@@ -151,13 +211,14 @@ void Canvas::rounded(Rect b,float radius,Color c){
     const SDL_FColor color{c.r/255.f,c.g/255.f,c.b/255.f,c.a/255.f};
     v[0]={{b.x+b.w/2,b.y+b.h/2},color,{0,0}};
     const float centers[4][2]={{b.x+b.w-radius,b.y+radius},{b.x+b.w-radius,b.y+b.h-radius},{b.x+radius,b.y+b.h-radius},{b.x+radius,b.y+radius}};
+    static const auto arc=[](){std::array<SDL_FPoint,4*(seg+1)> points{};for(int k=0;k<4;++k)for(int j=0;j<=seg;++j){float theta=-pi/2+k*pi/2+j*pi/(2*seg);points[k*(seg+1)+j]={std::cos(theta),std::sin(theta)};}return points;}();
     int n=1;
     for(int k=0;k<4;++k)for(int j=0;j<=seg;++j){
-        const float theta=-pi/2+k*pi/2+j*pi/(2*seg);
-        v[n++]={{centers[k][0]+std::cos(theta)*radius,centers[k][1]+std::sin(theta)*radius},color,{0,0}};
+        auto a=arc[k*(seg+1)+j];
+        v[n++]={{centers[k][0]+a.x*radius,centers[k][1]+a.y*radius},color,{0,0}};
     }
     for(int k=0;k<n-1;++k){indices[k*3]=0;indices[k*3+1]=k+1;indices[k*3+2]=(k+1)%(n-1)+1;}
-    SDL_RenderGeometry(impl_->r,nullptr,v.data(),n,indices.data(),static_cast<int>(indices.size()));
+    ++impl_->counts.geometry_calls;SDL_RenderGeometry(impl_->r,nullptr,v.data(),n,indices.data(),static_cast<int>(indices.size()));
 }
 void Canvas::outline(Rect a,float r,Color border,Color fill,float t){rounded(a,r,border);rounded({a.x+t,a.y+t,a.w-2*t,a.h-2*t},std::max(0.f,r-t),fill);}
 void Canvas::line(float x1,float y1,float x2,float y2,Color c){SDL_SetRenderDrawColor(impl_->r,c.r,c.g,c.b,c.a);SDL_RenderLine(impl_->r,x1,y1,x2,y2);}
@@ -172,16 +233,18 @@ void Canvas::stroke(float x1,float y1,float x2,float y2,float thickness,Color c)
             {{x1+nx,y1+ny},col,{0,0}},{{x2+nx,y2+ny},col,{0,0}},
             {{x2-nx,y2-ny},col,{0,0}},{{x1-nx,y1-ny},col,{0,0}}};
         const int indices[]={0,1,2,0,2,3};
-        SDL_RenderGeometry(impl_->r,nullptr,vertices,4,indices,6);
+        ++impl_->counts.geometry_calls;SDL_RenderGeometry(impl_->r,nullptr,vertices,4,indices,6);
     }
     rounded({x1-radius,y1-radius,thickness,thickness},radius,c);
     rounded({x2-radius,y2-radius,thickness,thickness},radius,c);
 }
 void Canvas::text(float x,float y,std::string_view s,int px,Color col,bool bold,bool mono){
     int f=mono?2:(bold?1:0);px=std::clamp(px,8,100);
-    for(unsigned cp:decode(s)){if(cp=='\n')break;auto&g=impl_->glyph(f,px,cp);
-        if(g.tex){SDL_SetTextureColorMod(g.tex,col.r,col.g,col.b);SDL_SetTextureAlphaMod(g.tex,col.a);SDL_FRect dst{x+g.left,y+px-g.top,static_cast<float>(g.w),static_cast<float>(g.h)};SDL_RenderTexture(impl_->r,g.tex,nullptr,&dst);}x+=g.advance;
-    }
+    auto chars=decode(s);
+    // Warm glyphs first, so a cold string can also form a single atlas batch.
+    for(unsigned cp:chars){if(cp=='\n')break;impl_->glyph(f,px,cp,true);}
+    for(unsigned cp:chars){if(cp=='\n')break;auto& g=impl_->glyph(f,px,cp,true);impl_->quad(g,x+g.left,y+px-g.top,col);x+=g.advance;}
+    impl_->flush();
 }
 float Canvas::measure(std::string_view s,int px,bool bold,bool mono){float w=0;const int f=mono?2:(bold?1:0);px=std::clamp(px,8,100);for(unsigned cp:decode(s)){if(cp=='\n')break;w+=impl_->glyph(f,px,cp).advance;}return w;}
 bool Canvas::image(Rect r,std::string_view path){

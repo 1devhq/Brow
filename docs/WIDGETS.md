@@ -98,3 +98,55 @@ constraints, or Rust bindings. Tabs and radio groups have choice semantics
 rather than independent platform accessibility children. Charts are simple bars.
 Lists, trees, and tables are read-only; list painting is viewport-bounded but
 the semantic snapshot still includes the entire underlying bound array.
+
+## Rendering foundations
+
+Control layout independently of semantic state and actions:
+
+```cpp
+brow::LayoutStyle grid;
+grid.responsive_cell = 320; // maximum columns declared by begin(), minimum preferred cell
+grid.gap = 12;
+app.layout("gallery", grid);
+brow::LayoutStyle sidebar;
+sidebar.min_width = 180;
+sidebar.max_width = 280;
+sidebar.weight = 1;
+app.layout("sidebar", sidebar);
+```
+
+Rows distribute available space by weight after allocating minimum widths;
+capped children release space to other children. At narrow widths minimums
+shrink proportionally to avoid horizontal overflow. Grid columns reflow to
+fit the preferred cell width; descendants are measured at allocated width.
+Padding and gap inherit theme defaults at -1. Max width 0 means unbounded;
+alignment positions constrained children horizontally, and justify positions
+unused horizontal row space. This is not a CSS flexbox implementation.
+
+Themes accept strict JSON partial overrides of the default dark theme, with
+colors as RGB integers or #RRGGBB strings. For example:
+
+```sh
+brow-gallery --theme examples/themes/aurora.json
+brow-gallery --theme examples/themes/aurora.json --screenshot aurora.bmp
+```
+
+Applications can also call `app.theme(Theme::from_json(json))`, or use a
+Theme object directly. Controls, row heights, spacing, focus ring width and
+motion are theme metrics. Set `reduced_motion` to true to disable transitions.
+The public animation header provides frame-rate-independent Tween easing
+and a critically damped Spring; switches, progress bars, keyboard-driven
+sliders and viewport scrolling use these primitives. Pointer dragging remains
+direct. The application window waits for events while idle and uses the
+display refresh rate to schedule active animation updates.
+
+Canvas uses SDL3 renderer acceleration when available; software rendering
+remains supported for screenshots and tests. Visible text uses a bounded
+four-page 1024×1024 RGBA glyph atlas (16 MiB of texture storage maximum),
+with cached metrics separate from raster uploads and batched glyph geometry.
+Rounded rectangle arc coordinates are cached. Canvas::stats() exposes glyph
+uploads, batches, atlas pages and untextured geometry calls; reset_stats()
+clears accumulated counters. This is not a custom GPU backend, and actual
+frame pacing depends on renderer and display. Full text shaping, independent
+nested scrolling, effects/shaders, and native accessibility bridges remain
+future work.

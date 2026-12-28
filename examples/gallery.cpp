@@ -67,5 +67,7 @@ int main(int argc,char** argv){
           .label("dialog.text","Only this modal receives input.")
           .button("dialog.close.button","Close dialog","dialog.close")
        .end();
+    LayoutStyle grid;grid.responsive_cell=380;grid.gap=14;app.layout("gallery",grid);
+    LayoutStyle status;status.weight=2;app.layout("status",status);
     return run(app,argc,argv);
 }

@@ -8,84 +8,109 @@ namespace {
 bool horizontal(WidgetKind k){return k==WidgetKind::Row||k==WidgetKind::Toolbar;}
 bool data(WidgetKind k){return k==WidgetKind::List||k==WidgetKind::Table||k==WidgetKind::Tree;}
 bool framed(WidgetKind k){return k==WidgetKind::Panel||k==WidgetKind::Card||k==WidgetKind::Scroll||k==WidgetKind::Sidebar||k==WidgetKind::Menu||k==WidgetKind::Dialog;}
+void validate(const LayoutStyle& s){
+    for(float v:{s.min_width,s.max_width,s.weight,s.min_height,s.responsive_cell})if(!std::isfinite(v)||v<0||v>10000)throw std::invalid_argument("invalid layout constraint");
+    for(float v:{s.gap,s.padding})if(!std::isfinite(v)||(v<0&&v!=-1)||v>128)throw std::invalid_argument("invalid layout spacing");
+    if(static_cast<unsigned>(s.align)>static_cast<unsigned>(Align::End)||static_cast<unsigned>(s.justify)>static_cast<unsigned>(Align::End))throw std::invalid_argument("invalid alignment");
+    if(s.max_width>0&&s.max_width<s.min_width)throw std::invalid_argument("invalid width bounds");
+}
+float offset(Align a,float slack){return a==Align::Center?slack*0.5f:a==Align::End?slack:0;}
 struct Engine {
     const std::vector<Widget>& ws;const State& s;const Theme& t;
     std::map<std::string,std::vector<std::size_t>> children;
-    std::vector<float> heights;
     WidgetLayout result;
-    float header(std::size_t i)const{return framed(ws[i].kind)?32.f:0.f;}
-    float pad(std::size_t i)const{return framed(ws[i].kind)?t.padding:0.f;}
-    float measure(std::size_t i){
-        auto& w=ws[i];
-        if(!is_container(w.kind)){
-            float h=std::max(40.f,static_cast<float>(t.font)+24);
-            if(w.kind==WidgetKind::Separator)h=12;
-            if(w.kind==WidgetKind::Multiline)h=116;
-            if(w.kind==WidgetKind::Chart)h=160;
-            if(data(w.kind)){
-                auto it=s.find(w.state);
-                auto rows=it==s.end()?0u:std::min(it->second.size(),100000u);
-                h=34+24.f*rows;
-            }
-            if(w.height>0&&!data(w.kind))h=std::max(h,w.height);
-            return heights[i]=h;
-        }
-        const auto& sub=children[w.id];
-        std::vector<float> child;
-        for(auto k:sub)child.push_back(measure(k));
-        float content=0;
-        unsigned cols=horizontal(w.kind)?static_cast<unsigned>(sub.size()):w.kind==WidgetKind::Grid?w.columns:1;
-        cols=std::max(1u,cols);
-        for(std::size_t first=0;first<child.size();first+=cols){
-            auto end=std::min(child.size(),first+cols);
-            if(first)content+=t.gap;
-            content+=*std::max_element(child.begin()+first,child.begin()+end);
-        }
-        return heights[i]=std::max(w.height,content+header(i)+2*pad(i));
+    float header(std::size_t i)const{return framed(ws[i].kind)?t.font+16.f:0.f;}
+    float pad(std::size_t i)const{return ws[i].layout.padding>=0?ws[i].layout.padding:framed(ws[i].kind)?t.padding:0.f;}
+    float gap(std::size_t i)const{return i<ws.size()&&ws[i].layout.gap>=0?ws[i].layout.gap:t.gap;}
+    float leaf(std::size_t i)const{
+        const auto& w=ws[i];float h=std::max(t.control_height,static_cast<float>(t.font)+24);
+        if(w.kind==WidgetKind::Separator)h=12;
+        if(w.kind==WidgetKind::Multiline)h=116;
+        if(w.kind==WidgetKind::Chart)h=160;
+        if(data(w.kind)){auto it=s.find(w.state);auto rows=it==s.end()?0u:std::min(it->second.size(),100000u);h=t.font+18+t.row_height*rows;}
+        return std::max({h,w.height,w.layout.min_height});
     }
-    float arrange(const std::vector<std::size_t>& sub,Rect box,unsigned cols){
-        float y=box.y;cols=std::max(1u,cols);
-        float gap=cols>1?std::min(t.gap,box.w/static_cast<float>(cols-1)):0.f;
-        float width=std::max(0.f,(box.w-(cols-1)*gap)/cols);
-        for(std::size_t first=0;first<sub.size();first+=cols){
-            float h=0;
-            for(std::size_t j=first;j<std::min(sub.size(),first+cols);++j)h=std::max(h,heights[sub[j]]);
-            for(std::size_t j=first;j<std::min(sub.size(),first+cols);++j){
-                auto i=sub[j];Rect r{box.x+static_cast<float>(j-first)*(width+gap),y,width,heights[i]};
-                result.placements.push_back({i,r});
-                if(is_container(ws[i].kind)){
-                    auto p=pad(i);const auto& c=children[ws[i].id];
-                    unsigned n=horizontal(ws[i].kind)?static_cast<unsigned>(c.size()):ws[i].kind==WidgetKind::Grid?ws[i].columns:1;
-                    arrange(c,{r.x+p,r.y+p+header(i),std::max(0.f,r.w-2*p),r.h},n);
-                }
-            }
-            y+=h+t.gap;
+    unsigned cols(std::size_t i,float width,const std::vector<std::size_t>& sub)const{
+        if(i>=ws.size())return 1;
+        const auto& w=ws[i];
+        if(horizontal(w.kind))return std::max(1u,static_cast<unsigned>(sub.size()));
+        if(w.kind!=WidgetKind::Grid)return 1;
+        if(w.layout.responsive_cell>0)return std::clamp(static_cast<unsigned>(std::max(1.f,std::floor((width+gap(i))/(w.layout.responsive_cell+gap(i))))),1u,w.columns);
+        return w.columns;
+    }
+    std::vector<float> widths(const std::vector<std::size_t>& sub,std::size_t start,unsigned n,float width,float g,bool weighted)const{
+        const auto len=std::min<std::size_t>(n,sub.size()-start);
+        float budget=std::max(0.f,width-(n-1)*g);
+        std::vector<float> out(len, budget/n);
+        if(!weighted)return out;
+        float sum=0;for(std::size_t j=0;j<len;++j){out[j]=ws[sub[start+j]].layout.min_width;sum+=out[j];}
+        if(sum>budget&&sum>0){for(auto& v:out)v*=budget/sum;return out;}
+        float remaining=budget-sum;
+        // Redistribute remaining space after max-width constraints bind.
+        for(std::size_t pass=0;pass<len&&remaining>0.001f;++pass){
+            float total=0;for(std::size_t j=0;j<len;++j){auto& st=ws[sub[start+j]].layout;if(st.max_width==0||out[j]<st.max_width-0.001f)total+=st.weight;}
+            if(total<=0)break;
+            float spent=0;for(std::size_t j=0;j<len;++j){auto& st=ws[sub[start+j]].layout;if(st.max_width>0&&out[j]>=st.max_width-0.001f)continue;float inc=remaining*st.weight/total;if(st.max_width>0)inc=std::min(inc,st.max_width-out[j]);out[j]+=inc;spent+=inc;}
+            if(spent<=0.001f)break;remaining-=spent;
         }
-        return sub.empty()?0:y-box.y-t.gap;
+        return out;
+    }
+    // One recursive pass: descendants are laid out at their actual allocated
+    // width, so breakpoint changes propagate to all ancestor heights.
+    float arrange(std::size_t parent,const std::vector<std::size_t>& sub,Rect box){
+        if(sub.empty())return 0;
+        unsigned n=cols(parent,box.w,sub);
+        float g=gap(parent);float xgap=n>1?std::min(g,box.w/static_cast<float>(n-1)):0;
+        bool weighted=parent<ws.size()&&horizontal(ws[parent].kind);
+        float y=box.y;
+        for(std::size_t first=0;first<sub.size();first+=n){
+            auto sz=widths(sub,first,n,box.w,xgap,weighted);
+            float used=0;for(float v:sz)used+=v;
+            used+=xgap*(sz.size()-1);
+            float x=box.x+(weighted?offset(ws[parent].layout.justify,std::max(0.f,box.w-used)):0.f),rowheight=0;
+            for(std::size_t j=0;j<sz.size();++j){
+                auto i=sub[first+j];const auto& w=ws[i];float width=sz[j];
+                if(w.layout.max_width>0)width=std::min(width,w.layout.max_width);
+                if(w.layout.align!=Align::Stretch&&w.layout.min_width>0)width=std::min(width,w.layout.min_width);
+                // Even under extreme narrow windows, boxes never exceed their cell.
+                float xx=x+offset(w.layout.align,std::max(0.f,sz[j]-width));
+                auto index=result.placements.size();result.placements.push_back({i,{xx,y,width,0}});
+                float h=0;
+                if(is_container(w.kind)){
+                    float p=std::min(pad(i),width*0.5f);
+                    h=arrange(i,children[w.id],{xx+p,y+p+header(i),std::max(0.f,width-2*p),box.h})+2*p+header(i);
+                    h=std::max({h,w.height,w.layout.min_height});
+                }else h=leaf(i);
+                result.placements[index].rect.h=h;
+                rowheight=std::max(rowheight,h);x+=sz[j]+xgap;
+            }
+            y+=rowheight+g;
+        }
+        return y-box.y-g;
     }
 };
 }
 WidgetLayout layout_widgets(const std::vector<Widget>& w,const State& s,Rect viewport,const Theme& theme){
-    Engine e{w,s,theme,{},std::vector<float>(w.size()),{}};
-    // Parents must precede descendants. This also prevents recursion cycles.
-    std::map<std::string,std::size_t> ids;std::vector<bool> visible(w.size());
+    theme.validate();if(!std::isfinite(viewport.w)||!std::isfinite(viewport.h)||!std::isfinite(viewport.x)||!std::isfinite(viewport.y))throw std::invalid_argument("non-finite viewport");
+    viewport.w=std::max(0.f,viewport.w);viewport.h=std::max(0.f,viewport.h);
+    Engine e{w,s,theme,{},{}};
+    std::map<std::string,std::size_t> ids;std::vector<bool> visible(w.size());std::vector<unsigned> depth(w.size());
     for(std::size_t i=0;i<w.size();++i){
+        validate(w[i].layout);if(!w[i].columns||w[i].columns>32)throw std::invalid_argument("invalid grid columns");
         if(!w[i].parent.empty()&&(!ids.contains(w[i].parent)||!is_container(w[ids.at(w[i].parent)].kind)))throw std::invalid_argument("invalid layout parent");
         if(!ids.emplace(w[i].id,i).second)throw std::invalid_argument("duplicate layout id");
+        if(!w[i].parent.empty()){depth[i]=depth[ids.at(w[i].parent)]+1;if(depth[i]>64)throw std::invalid_argument("layout nesting limit");}
         visible[i]=(w[i].parent.empty()||visible[ids.at(w[i].parent)])&&(w[i].visible_key.empty()||(s.contains(w[i].visible_key)&&s.at(w[i].visible_key)==w[i].visible_value));
         if(visible[i])e.children[w[i].parent].push_back(i);
     }
     std::size_t modal=w.size();
     for(auto i:e.children[""])if(w[i].kind==WidgetKind::Dialog&&(modal==w.size()||w[i].id>w[modal].id))modal=i;
     if(modal!=w.size()){
-        const auto h=e.measure(modal);
         float width=std::min(640.f,viewport.w);
-        Rect box{viewport.x+(viewport.w-width)/2,viewport.y+std::max(0.f,(viewport.h-h)/2),width,viewport.h};
-        e.result.height=e.arrange({modal},box,1);
-        return e.result;
-    }
-    for(auto i:e.children[""])e.measure(i);
-    e.result.height=e.arrange(e.children[""],viewport,1);
+        Rect box{viewport.x+(viewport.w-width)/2,viewport.y,width,viewport.h};
+        e.result.height=e.arrange(w.size(),{modal},box);
+        float dy=std::max(0.f,(viewport.h-e.result.height)/2);for(auto& p:e.result.placements)p.rect.y+=dy;
+    }else e.result.height=e.arrange(w.size(),e.children[""],viewport);
     return e.result;
 }
 }

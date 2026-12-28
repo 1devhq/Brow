@@ -92,11 +92,18 @@ App& App::end(){if(parents_.empty())throw std::logic_error("unmatched end");pare
 App& App::icon(std::string id,std::string caption,std::string glyph){Widget w{WidgetKind::Icon,std::move(id),std::move(caption),{}, {}};w.asset=std::move(glyph);return widget(std::move(w));}
 App& App::image(std::string id,std::string caption,std::string path,float height){Widget w{WidgetKind::Image,std::move(id),std::move(caption),{}, {}};w.asset=std::move(path);w.height=height;return widget(std::move(w));}
 App& App::keybind(std::string id,std::string caption,std::string state,std::string action){return widget({WidgetKind::Keybind,std::move(id),std::move(caption),std::move(state),std::move(action)});}
-App& App::theme(Theme t){if(!std::isfinite(t.radius)||!std::isfinite(t.gap)||!std::isfinite(t.padding)||!std::isfinite(t.motion)||t.radius<0||t.gap<0||t.padding<0||t.gap>64||t.padding>64||t.motion<0||t.font<8||t.font>40)throw std::invalid_argument("invalid theme");theme_=t;return *this;}
+App& App::theme(Theme t){t.validate();theme_=t;return *this;}
+App& App::layout(std::string id,LayoutStyle style){
+    if(sealed_)throw std::logic_error("app sealed");
+    auto it=std::find_if(widgets_.begin(),widgets_.end(),[&](const Widget& w){return w.id==id;});
+    if(it==widgets_.end())throw std::invalid_argument("unknown layout widget");
+    it->layout=style;return *this;
+}
 App& App::agent_actions(Session s){if(sealed_)throw std::logic_error("app sealed");agent_=std::move(s);explicit_agent_=true;return *this;}
 const Widget* App::find(const std::string& id)const{auto it=std::find_if(widgets_.begin(),widgets_.end(),[&](const Widget& w){return w.id==id;});return it==widgets_.end()?nullptr:&*it;}
 void App::seal(){
     if(sealed_)return;
+    (void)layout_widgets(widgets_,kernel_.state(),{0,0,1000,760},theme_);
     if(!parents_.empty())throw std::logic_error("unclosed container");
     for(const auto& w:widgets_)if(!w.state.empty()){
         auto it=kernel_.state().find(w.state);

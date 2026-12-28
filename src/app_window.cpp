@@ -1,4 +1,6 @@
 #include "brow/app.hpp"
+#include "brow/animation.hpp"
+#include <fstream>
 #include "brow/ui.hpp"
 #include "brow/protocol.hpp"
 #include <algorithm>
@@ -37,25 +39,33 @@ void draw_checkbox(Canvas& c,Rect box,bool checked,bool enabled,const Theme& t){
 }
 struct Window {
     App& app; SDL_Window* window; int width,height;
-    float scroll=0,mx=-1,my=-1;
+    float scroll=0,mx=-1,my=-1,scroll_target=0;
+    Spring scroll_motion;
     std::size_t focus=none,pressed=none,editing=none,popup=none,popup_first=0,cursor=0,capturing=none;
     std::string draft,error;bool selected=false;
     std::uint64_t edit_revision=0;
     std::vector<Motion> hover;
+    std::vector<Tween> visual;
     WidgetLayout layout;
     std::vector<bool> laid_out;
     std::vector<Rect> geometry;
     Json snap;
-    explicit Window(App& a,SDL_Window* w,int x,int y):app(a),window(w),width(x),height(y),hover(a.widgets().size()){refresh();}
+    explicit Window(App& a,SDL_Window* w,int x,int y):app(a),window(w),width(x),height(y),hover(a.widgets().size()),visual(a.widgets().size()){refresh();for(std::size_t i=0;i<visual.size();++i)visual[i].retarget(visual_target(i),0);}
     const Theme& t()const{return app.theme();}
     const Widget& widget(std::size_t i)const{return app.widgets()[i];}
     const Json& value(const Widget& w)const{return app.kernel().state().at(w.state);}
     Rect viewport()const{return {16,60,std::max(1.f,width-32.f),std::max(1.f,height-96.f)};}
     float max_scroll()const{return std::max(0.f,layout.height-viewport().h);}
-    void refresh(){snap=app.snapshot();layout=layout_widgets(app.widgets(),app.kernel().state(),viewport(),t());scroll=std::clamp(scroll,0.f,max_scroll());laid_out.assign(app.widgets().size(),false);geometry.assign(app.widgets().size(),{});for(auto p:layout.placements){laid_out[p.widget]=true;geometry[p.widget]=p.rect;}if(focus!=none&&!laid_out[focus])focus=none;}
+    float visual_target(std::size_t i)const{
+        const auto& w=widget(i);
+        if(w.kind==WidgetKind::Toggle)return value(w).asBool()?1.f:0.f;
+        if(w.kind==WidgetKind::Slider||w.kind==WidgetKind::Progress)return std::clamp(static_cast<float>((value(w).asDouble()-w.minimum)/(static_cast<double>(w.maximum)-w.minimum)),0.f,1.f);
+        return 0;
+    }
+    void refresh(){snap=app.snapshot();layout=layout_widgets(app.widgets(),app.kernel().state(),viewport(),t());scroll=std::clamp(scroll,0.f,max_scroll());scroll_target=std::clamp(scroll_target,0.f,max_scroll());scroll_motion.value=scroll;laid_out.assign(app.widgets().size(),false);geometry.assign(app.widgets().size(),{});for(auto p:layout.placements){laid_out[p.widget]=true;geometry[p.widget]=p.rect;}if(focus!=none&&!laid_out[focus])focus=none;for(std::size_t i=0;i<visual.size();++i){float v=visual_target(i);if(v!=visual[i].target)visual[i].retarget(v,t().reduced_motion||(pressed==i&&widget(i).kind==WidgetKind::Slider)?0:t().motion);}}
     Rect rect(std::size_t i)const{if(i>=geometry.size()||!laid_out[i])return {};auto r=geometry[i];r.y-=scroll;return r;}
     bool enabled(std::size_t i)const{return i<app.widgets().size()&&laid_out[i]&&read_enabled(widget(i),snap);}
-    void ensure_visible(std::size_t i){auto r=rect(i),v=viewport();if(r.y<v.y)scroll-=v.y-r.y;else if(r.y+r.h>v.y+v.h)scroll+=r.y+r.h-v.y-v.h;scroll=std::clamp(scroll,0.f,max_scroll());}
+    void ensure_visible(std::size_t i){auto r=rect(i),v=viewport();if(r.y<v.y)scroll-=v.y-r.y;else if(r.y+r.h>v.y+v.h)scroll+=r.y+r.h-v.y-v.h;scroll=std::clamp(scroll,0.f,max_scroll());scroll_target=scroll;scroll_motion={scroll,0};}
     void result(const Json& j){error=j["ok"].asBool()?"":j["error"]["message"].asString();refresh();}
     void set(std::size_t i,Json v){result(app.input(widget(i).id,std::move(v),app.kernel().revision()));}
     void toggle(std::size_t i){result(app.activate(widget(i).id));}
@@ -95,7 +105,7 @@ struct Window {
         set(i,w.options[static_cast<std::size_t>((index+n+delta)%n)]);
     }
     Rect popup_box()const{
-        auto r=rect(popup);float h=29.f*static_cast<float>(std::min<std::size_t>(8,widget(popup).options.size()));
+        auto r=rect(popup);float h=std::max(29.f,t().row_height)*static_cast<float>(std::min<std::size_t>(8,widget(popup).options.size()));
         float y=std::clamp(r.y+r.h,60.f,std::max(60.f,height-36.f-h));return {r.x,y,r.w,h};
     }
     void activate(std::size_t i,float x){
@@ -118,7 +128,8 @@ struct Window {
         return none;
     }
     bool animate(float dt){
-        bool changed=false;auto hot=hit(mx,my);
+        bool changed=scroll_motion.advance(scroll_target,dt,t().motion,t().reduced_motion);scroll=std::clamp(scroll_motion.value,0.f,max_scroll());auto hot=hit(mx,my);
+        for(auto& a:visual){changed|=a.advance(dt,t().reduced_motion);changed|=a.active();}
         for(std::size_t i=0;i<hover.size();++i)changed|=hover[i].advance(i==hot?1.f:0.f,dt,t().motion,t().reduced_motion);
         return changed;
     }
@@ -136,14 +147,15 @@ struct Window {
             }
             return;
         }
-        unsigned first=static_cast<unsigned>(std::max(0.f,std::floor((v.y-r.y-34)/24.f)));
-        unsigned last=std::min({a.size(),100000u,first+static_cast<unsigned>(v.h/24+3)});
+        const float header=t().font+18.f,rowh=t().row_height;
+        unsigned first=static_cast<unsigned>(std::max(0.f,std::floor((v.y-r.y-header)/rowh)));
+        unsigned last=std::min({a.size(),100000u,first+static_cast<unsigned>(v.h/rowh+3)});
         for(unsigned i=first;i<last;++i){
-            float y=r.y+34+i*24.f;if(i%2==0)c.rect({r.x+4,y,r.w-8,24},mix(color(t().background),color(t().surface),0.5f));
+            float y=r.y+header+i*rowh;if(i%2==0)c.rect({r.x+4,y,r.w-8,rowh},mix(color(t().background),color(t().surface),0.5f));
             const auto& row=a[i];
             if(w.kind==WidgetKind::Table&&row.isArray()&&!row.empty()){
                 auto cols=std::min(row.size(),16u);float cw=(r.w-16)/cols;
-                for(unsigned j=0;j<cols;++j){c.clip(intersect(v,{r.x+8+j*cw,y,cw-3,24}));c.text(r.x+8+j*cw,y+3,display(row[j]),std::max(8,t().font-2),ink);}
+                for(unsigned j=0;j<cols;++j){c.clip(intersect(v,{r.x+8+j*cw,y,cw-3,rowh}));c.text(r.x+8+j*cw,y+3,display(row[j]),std::max(8,t().font-2),ink);}
                 c.clip(v);
             }else{
                 float indent=0;std::string text=display(row);
@@ -163,7 +175,7 @@ struct Window {
             c.clip(clip);
             if(is_container(k)){
                 if(k!=WidgetKind::Row&&k!=WidgetKind::Column&&k!=WidgetKind::Grid&&k!=WidgetKind::Toolbar){
-                    c.outline(r,t().radius,border,surface);c.text(r.x+t().padding,r.y+t().padding,w.label,t().font,ink,true);
+                    c.outline(r,t().radius,border,surface);float pad=w.layout.padding>=0?w.layout.padding:t().padding;c.text(r.x+pad,r.y+pad,w.label,t().font,ink,true);
                 }
             }else if(k==WidgetKind::Icon){c.text(r.x+8,r.y+6,w.asset,t().font+4,accent,true);c.text(r.x+42,r.y+10,w.label,t().font,ink);}
             else if(k==WidgetKind::Image){c.text(r.x+8,r.y+4,w.label,t().font,ink);if(!c.image({r.x+8,r.y+27,std::max(1.f,r.w-16),std::max(1.f,r.h-35)},w.asset))c.text(r.x+8,r.y+32,"Image unavailable",13,muted);}
@@ -171,7 +183,7 @@ struct Window {
             else if(k==WidgetKind::List||k==WidgetKind::Table||k==WidgetKind::Tree||k==WidgetKind::Chart){c.rounded(r,t().radius,surface);paint_data(c,w,r,clip);}
             else{
                 bool on=enabled(i);auto fill=mix(surface,accent,hover[i].value*0.11f);
-                c.outline(r,t().radius,i==focus&&on?accent:border,fill,i==focus&&on?2:1);
+                c.outline(r,t().radius,i==focus&&on?accent:border,fill,i==focus&&on?t().focus_width:1);
                 auto fg=(!on&&is_interactive(k))?muted:ink;
                 if(k==WidgetKind::Toggle||k==WidgetKind::Checkbox){
                     const bool checked=value(w).asBool();
@@ -182,11 +194,11 @@ struct Window {
                     c.clip(clip);
                     if(k==WidgetKind::Checkbox)draw_checkbox(c,b,checked,on,t());
                     else{
-                        c.rounded(b,11,checked?(on?accent:mix(surface,accent,0.35f)):border);
-                        c.rounded({b.x+3+(checked?16:0),b.y+3,16,16},8,checked?bg:fg);
+                        c.rounded(b,11,mix(border,on?accent:mix(surface,accent,0.35f),visual[i].value));
+                        c.rounded({b.x+3+16*visual[i].value,b.y+3,16,16},8,mix(fg,bg,visual[i].value));
                     }
                 }else if(k==WidgetKind::Slider||k==WidgetKind::Progress){
-                    auto n=value(w).asInt();float f=static_cast<float>((static_cast<double>(n)-w.minimum)/(static_cast<double>(w.maximum)-w.minimum));f=std::clamp(f,0.f,1.f);
+                    auto n=value(w).asInt();float f=visual[i].value;
                     c.text(r.x+10,r.y+4,w.label+": "+std::to_string(n),std::max(8,t().font-2),fg);
                     Rect track{r.x+12,r.y+r.h-13,std::max(0.f,r.w-24),5};c.rounded(track,3,border);c.rounded({track.x,track.y,track.w*f,5},3,accent);
                     if(k==WidgetKind::Slider)c.rounded({track.x+track.w*f-5,track.y-3,10,11},5,fg);
@@ -214,14 +226,14 @@ struct Window {
                     if(k==WidgetKind::Number)label="-   "+label+"   +";
                     if(k==WidgetKind::Select)label+="  v";
                     if(k==WidgetKind::Keybind&&capturing==i)label=w.label+": press a key (Esc cancels)";
-                    c.text(r.x+10,r.y+11,label,t().font,fg,k==WidgetKind::Button);
+                    c.text(r.x+10,r.y+(r.h-t().font)*0.5f-1,label,t().font,fg,k==WidgetKind::Button);
                 }
             }
             c.reset_clip();
         }
         if(max_scroll()>0){float h=std::max(18.f,v.h*v.h/layout.height);c.rounded({width-9.f,v.y+(v.h-h)*scroll/max_scroll(),4,h},2,accent);}
         if(popup!=none){auto box=popup_box();c.outline(box,4,accent,bg);auto& w=widget(popup);
-            for(std::size_t j=0;j<8&&popup_first+j<w.options.size();++j){Rect r{box.x,box.y+29.f*j,box.w,29};auto& option=w.options[popup_first+j];c.clip(r);if(r.contains(mx,my))c.rect(r,surface);c.text(r.x+8,r.y+5,option,t().font,option==value(w).asString()?accent:ink);c.reset_clip();}
+            for(std::size_t j=0;j<8&&popup_first+j<w.options.size();++j){Rect r{box.x,box.y+std::max(29.f,t().row_height)*j,box.w,std::max(29.f,t().row_height)};auto& option=w.options[popup_first+j];c.clip(r);if(r.contains(mx,my))c.rect(r,surface);c.text(r.x+8,r.y+5,option,t().font,option==value(w).asString()?accent:ink);c.reset_clip();}
         }else{
             auto i=hit(mx,my);if(i!=none&&!widget(i).tooltip.empty()){
                 auto tip=widget(i).tooltip;c.clip({16,height-33.f,width-32.f,31});c.text(16,height-30.f,tip,13,muted);c.reset_clip();return;
@@ -231,10 +243,10 @@ struct Window {
     }
     bool event(SDL_Event& e){
         if(e.type==SDL_EVENT_MOUSE_MOTION){mx=e.motion.x;my=e.motion.y;if(pressed!=none&&widget(pressed).kind==WidgetKind::Slider&&enabled(pressed))slider(pressed,mx);return true;}
-        if(e.type==SDL_EVENT_MOUSE_WHEEL){if(popup!=none){auto n=widget(popup).options.size();auto max=n>8?n-8:0;auto offset=static_cast<long long>(popup_first)-(e.wheel.y>0?1:-1);popup_first=static_cast<std::size_t>(std::clamp(offset,0ll,static_cast<long long>(max)));}else scroll=std::clamp(scroll-e.wheel.y*48.f,0.f,max_scroll());return true;}
+        if(e.type==SDL_EVENT_MOUSE_WHEEL){if(popup!=none){auto n=widget(popup).options.size();auto max=n>8?n-8:0;auto offset=static_cast<long long>(popup_first)-(e.wheel.y>0?1:-1);popup_first=static_cast<std::size_t>(std::clamp(offset,0ll,static_cast<long long>(max)));}else scroll_target=std::clamp(scroll_target-e.wheel.y*48.f,0.f,max_scroll());return true;}
         if(e.type==SDL_EVENT_MOUSE_BUTTON_DOWN&&e.button.button==SDL_BUTTON_LEFT){
             mx=e.button.x;my=e.button.y;
-            if(popup!=none){auto b=popup_box();auto p=popup;popup=none;if(b.contains(mx,my)){auto idx=popup_first+static_cast<std::size_t>((my-b.y)/29);if(idx<widget(p).options.size())set(p,widget(p).options[idx]);}return true;}
+            if(popup!=none){auto b=popup_box();auto p=popup;popup=none;if(b.contains(mx,my)){auto idx=popup_first+static_cast<std::size_t>((my-b.y)/std::max(29.f,t().row_height));if(idx<widget(p).options.size())set(p,widget(p).options[idx]);}return true;}
             pressed=hit(mx,my);if(capturing!=pressed)capturing=none;if(editing!=pressed)close_edit(false);focus=pressed;
             if(pressed!=none&&widget(pressed).kind==WidgetKind::Slider)slider(pressed,mx);
             return true;
@@ -274,7 +286,7 @@ struct Window {
             return false;
         }
         if(popup!=none&&key==SDLK_ESCAPE){popup=none;return true;}
-        if(key==SDLK_PAGEUP||key==SDLK_PAGEDOWN){scroll=std::clamp(scroll+(key==SDLK_PAGEUP?-1:1)*viewport().h,0.f,max_scroll());return true;}
+        if(key==SDLK_PAGEUP||key==SDLK_PAGEDOWN){scroll_target=std::clamp(scroll_target+(key==SDLK_PAGEUP?-1:1)*viewport().h,0.f,max_scroll());return true;}
         if(!enabled(focus))return false;
         auto k=widget(focus).kind;
         if(key==SDLK_LEFT||key==SDLK_RIGHT||key==SDLK_UP||key==SDLK_DOWN){
@@ -362,15 +374,30 @@ int widget_input_smoke_test(){
 
 int run(App& app,int argc,char** argv){
     try{
+        bool agent=false;std::string screenshot_path;
+        for(int i=1;i<argc;++i){std::string arg=argv[i];
+            if(arg=="--agent"&&!agent)agent=true;
+            else if(arg=="--screenshot"&&screenshot_path.empty()&&i+1<argc)screenshot_path=argv[++i];
+            else if(arg=="--theme"&&i+1<argc){
+                std::ifstream file(argv[++i],std::ios::binary|std::ios::ate);
+                if(!file||file.tellg()<0||file.tellg()>65536)throw std::invalid_argument("cannot read theme (64 KiB limit)");
+                auto size=static_cast<std::size_t>(file.tellg());std::string bytes(size,' ');file.seekg(0);
+                if(!file.read(bytes.data(),static_cast<std::streamsize>(size)))throw std::invalid_argument("cannot read theme");
+                ::Json::CharReaderBuilder builder;builder["rejectDupKeys"]=true;builder["failIfExtra"]=true;
+                std::unique_ptr<::Json::CharReader> reader(builder.newCharReader());Json json;std::string errors;
+                if(!reader->parse(bytes.data(),bytes.data()+bytes.size(),&json,&errors))throw std::invalid_argument("invalid theme JSON: "+errors);
+                app.theme(Theme::from_json(json));
+            }else throw std::invalid_argument("Usage: app [--theme FILE.json] [--agent | --screenshot FILE.bmp]");
+        }
+        if(agent&&!screenshot_path.empty())throw std::invalid_argument("agent and screenshot are mutually exclusive");
         app.seal();
-        if(argc==2&&std::string(argv[1])=="--agent"){
+        if(agent){
             std::string line;bool oversize=false;char ch;
             auto flush=[&](){std::cout<<encode(oversize?failure({"FRAME_TOO_LARGE","","Max frame size is 65536 bytes."},app.kernel().revision()):app.request(line))<<std::endl;line.clear();oversize=false;};
             while(std::cin.get(ch)){if(ch=='\n')flush();else if(line.size()<max_frame&&!oversize)line+=ch;else oversize=true;}
             if(!line.empty()||oversize)flush();return 0;
         }
-        bool screenshot=argc==3&&std::string(argv[1])=="--screenshot";
-        if(argc!=1&&!screenshot)throw std::invalid_argument("Usage: app [--agent | --screenshot FILE.bmp]");
+        bool screenshot=!screenshot_path.empty();
         int width=1000,height=760;
         if(!SDL_Init(screenshot?0:SDL_INIT_VIDEO))throw std::runtime_error(SDL_GetError());
         SDL_Window* window=nullptr;SDL_Surface* surface=nullptr;SDL_Renderer* renderer=nullptr;int rc=0;
@@ -380,12 +407,14 @@ int run(App& app,int argc,char** argv){
             if(!renderer)throw std::runtime_error(SDL_GetError());
             if(!SDL_SetRenderLogicalPresentation(renderer,width,height,SDL_LOGICAL_PRESENTATION_LETTERBOX))throw std::runtime_error(SDL_GetError());
             Canvas c(renderer);Window ui(app,window,width,height);ui.advance(false);ui.draw(c);SDL_RenderPresent(renderer);
-            if(screenshot){if(!SDL_SaveBMP(surface,argv[2]))throw std::runtime_error(SDL_GetError());}
+            if(screenshot){if(!SDL_SaveBMP(surface,screenshot_path.c_str()))throw std::runtime_error(SDL_GetError());}
             else{
                 bool running=true,animating=false;auto prev=SDL_GetTicks();
                 while(running){
                     SDL_Event e;bool dirty=false;
-                    if(SDL_WaitEventTimeout(&e,animating?16:250)){
+                    const auto* mode=animating?SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)):nullptr;
+                    const int interval=mode&&mode->refresh_rate>0?std::clamp(static_cast<int>(1000.f/mode->refresh_rate),1,16):8;
+                    if(animating?SDL_WaitEventTimeout(&e,interval):SDL_WaitEvent(&e)){
                         do{
                             if(e.type==SDL_EVENT_QUIT||e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED){running=false;break;}
                             if(e.type==SDL_EVENT_WINDOW_RESIZED||e.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED){
@@ -394,7 +423,7 @@ int run(App& app,int argc,char** argv){
                             SDL_ConvertEventToRenderCoordinates(renderer,&e);dirty=ui.event(e)||dirty||e.type==SDL_EVENT_WINDOW_EXPOSED;
                         }while(SDL_PollEvent(&e));
                     }
-                    auto now=SDL_GetTicks();animating=ui.animate(static_cast<float>(now-prev)/1000.f);prev=now;
+                    auto now=SDL_GetTicks();animating=ui.animate(animating?static_cast<float>(now-prev)/1000.f:0.001f);prev=now;
                     if(running&&(dirty||animating)){ui.draw(c);SDL_RenderPresent(renderer);}
                 }
             }

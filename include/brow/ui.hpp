@@ -11,12 +11,15 @@ struct Motion {
     float value=0;
     bool advance(float target,float dt,float seconds,bool reduce=false);
 };
+struct RenderStats {unsigned glyph_uploads=0,glyph_batches=0,atlas_pages=0,geometry_calls=0;};
 class Canvas {
 public:
     explicit Canvas(SDL_Renderer*);
     ~Canvas();
     Canvas(const Canvas&)=delete;
     Canvas&operator=(const Canvas&)=delete;
+    RenderStats stats() const;
+    void reset_stats();
     void clear(Color);
     void rect(Rect,Color);
     void rounded(Rect,float radius,Color);
