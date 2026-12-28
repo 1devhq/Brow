@@ -1,0 +1,12 @@
+[package]
+name = "brow-sdk"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../LICENSE"
+publish = false
+description = "Safe Rust wrapper for Brow's C ABI"
+build = "build.rs"
+
+[lib]
+name = "brow"
+path = "src/lib.rs"

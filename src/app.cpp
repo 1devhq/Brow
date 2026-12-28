@@ -39,6 +39,7 @@ bool valid_value(const Widget& w,const Json& v){
     return true;
 }
 }
+bool widget_value_valid(const Widget& w,const Json& v){return valid_value(w,v);}
 bool is_container(WidgetKind k){
     return k==WidgetKind::Row||k==WidgetKind::Column||k==WidgetKind::Grid||k==WidgetKind::Panel||
            k==WidgetKind::Card||k==WidgetKind::Scroll||k==WidgetKind::Toolbar||k==WidgetKind::Sidebar||k==WidgetKind::Menu||k==WidgetKind::Dialog;

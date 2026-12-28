@@ -6,11 +6,16 @@ jobs:
     container: archlinux:base
     steps:
       - name: Install build dependencies
-        run: pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf jsoncpp sdl3 freetype2 fontconfig harfbuzz fribidi libutf8proc at-spi2-core glib2 ttf-dejavu python
+        run: pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf jsoncpp sdl3 freetype2 fontconfig harfbuzz fribidi libutf8proc at-spi2-core glib2 ttf-dejavu python rust
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - name: Rust SDK integration
+        run: |
+          export BROW_LIB_DIR="$PWD/build"
+          export LD_LIBRARY_PATH="$BROW_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          cargo test --manifest-path bindings/rust/Cargo.toml
       - run: ./build/brow-studio --screenshot build/brow-studio.bmp
       - name: Install Vulkan software driver and shader compiler
         run: pacman -S --noconfirm --needed vulkan-swrast glslang xorg-server-xvfb xorg-xauth
@@ -37,6 +42,12 @@ jobs:
         run: cmake -S . -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure
+      - name: Rust SDK integration (MSVC)
+        shell: pwsh
+        run: |
+          $env:BROW_LIB_DIR = "$PWD/build/Release"
+          $env:PATH = "$env:BROW_LIB_DIR;$env:PATH"
+          cargo test --manifest-path bindings/rust/Cargo.toml
       - name: Upload software-rendered screenshot
         uses: actions/upload-artifact@v4
         with:
@@ -46,6 +57,9 @@ jobs:
             build/brow-gallery.bmp
             build/brow-counter.bmp
             build/brow-effects.bmp
+            build/brow-editor.bmp
+            build/brow-studio.bmp
+            build/brow-project.bmp
 
   macos:
     runs-on: macos-latest
@@ -56,3 +70,8 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - name: Rust SDK integration (macOS)
+        run: |
+          export BROW_LIB_DIR="$PWD/build"
+          export DYLD_LIBRARY_PATH="$BROW_LIB_DIR${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+          cargo test --manifest-path bindings/rust/Cargo.toml

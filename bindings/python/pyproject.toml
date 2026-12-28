@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "brow-sdk"
+version = "0.1.0"
+description = "Python bindings for the native Brow GUI engine"
+requires-python = ">=3.9"
+license = {text = "1License 1.0 (see repository LICENSE)"}
+
+[tool.setuptools]
+packages = ["brow"]

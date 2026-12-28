@@ -530,7 +530,8 @@ int widget_input_smoke_test(){
 }
 #endif
 
-int run(App& app,int argc,char** argv){
+int run(App& app,int argc,char** argv){return run_until(app,argc,argv,{});}
+int run_until(App& app,int argc,char** argv,const std::function<bool(App&)>& host){
     try{
         bool agent=false,list_backends=false,show_stats=false,no_vsync=false;Backend backend=Backend::Auto;unsigned frames=0;std::string screenshot_path;
         for(int i=1;i<argc;++i){std::string arg=argv[i];
@@ -599,13 +600,14 @@ int run(App& app,int argc,char** argv){
                     // often miss the next refresh. Non-VSync renderers use a timer.
                     if(frames?SDL_PollEvent(&e):(animating?(vsync?SDL_PollEvent(&e):SDL_WaitEventTimeout(&e,interval)):(accessibility&&accessibility->needs_poll()?SDL_WaitEventTimeout(&e,30):SDL_WaitEvent(&e)))){
                         do{
-                            if(e.type==SDL_EVENT_QUIT||e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED){running=false;break;}
+                            if(e.type==SDL_EVENT_QUIT||e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED){if(host&&!ui.close_edit(true)){dirty=true;continue;}running=false;break;}
                             if(e.type==SDL_EVENT_WINDOW_RESIZED||e.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED||e.type==SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED){
                                 SDL_GetWindowSize(window,&ui.width,&ui.height);SDL_SetRenderLogicalPresentation(renderer,ui.width,ui.height,SDL_LOGICAL_PRESENTATION_LETTERBOX);c.sync_pixel_scale(ui.width,ui.height);ui.popup=none;ui.refresh();dirty=true;
                             }
                             SDL_ConvertEventToRenderCoordinates(renderer,&e);dirty=ui.event(e)||dirty||e.type==SDL_EVENT_WINDOW_EXPOSED||e.type==SDL_EVENT_USER;
                         }while(SDL_PollEvent(&e));
                     }
+                    if(running&&host){auto revision=app.kernel().revision();if(host(app))running=false;if(revision!=app.kernel().revision()){ui.refresh();dirty=true;}}
                     auto now=SDL_GetTicks();animating=ui.animate(animating?static_cast<float>(now-prev)/1000.f:0.001f);prev=now;
                     if(running&&(dirty||animating||frames)){
                         const auto before=SDL_GetTicks();draw();if(frames&&++presented>=frames)running=false;

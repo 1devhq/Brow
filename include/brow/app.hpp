@@ -56,6 +56,7 @@ struct ScrollRegion {std::size_t widget; Rect viewport; float content_height=0;}
 struct WidgetLayout { std::vector<Placement> placements; float height=0; std::vector<ScrollRegion> scroll_regions; };
 bool is_container(WidgetKind kind);
 bool is_interactive(WidgetKind kind);
+bool widget_value_valid(const Widget&,const Json&);
 // Stateless layout: returns content coordinates, including offscreen rows.
 WidgetLayout layout_widgets(const std::vector<Widget>& widgets,const State& state,
                             Rect viewport,const Theme& theme);
@@ -119,4 +120,6 @@ private:
     bool sealed_=false, explicit_agent_=false;
 };
 int run(App& app,int argc,char** argv);
+// Host-only hook runs on the UI thread after events; return true to close the window.
+int run_until(App& app,int argc,char** argv,const std::function<bool(App&)>& host);
 }

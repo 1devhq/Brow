@@ -213,7 +213,7 @@ public:
     }
 };
 }
-int main(int argc,char**argv){
+int brow_studio_demo_main(int argc,char**argv){
     std::string socket,screenshot;
     for(int i=1;i<argc;++i){const std::string arg=argv[i];if(arg=="--agent-socket"&&i+1<argc)socket=argv[++i];else if(arg=="--screenshot"&&i+1<argc)screenshot=argv[++i];else{std::cerr<<"Usage: brow-studio [--agent-socket ABSOLUTE_PATH] [--screenshot FILE.bmp]\n";return 1;}}
     if(!screenshot.empty()){
@@ -249,3 +249,7 @@ int main(int argc,char**argv){
     }catch(const std::exception&e){std::cerr<<e.what()<<'\n';rc=1;}
     SDL_DestroyRenderer(r);SDL_DestroyWindow(w);SDL_Quit();return rc;
 }
+
+#ifndef BROW_STUDIO_EMBEDDED
+int main(int argc,char** argv){return brow_studio_demo_main(argc,argv);}
+#endif

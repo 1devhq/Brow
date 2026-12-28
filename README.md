@@ -187,3 +187,24 @@ redistributed covered modifications retain the same license and source
 access. Direct monetary sale of the covered project and its forks is
 prohibited. Third-party dependencies retain their own licenses. This is
 a custom source-available license, not OSI-approved.
+
+
+## Developer SDK and Studio
+
+Brow now provides a versioned C ABI, Rust and Python SDKs, a project CLI,
+and native Editor/Studio development tools. All use the same widget engine,
+typed actions, and semantic state kernel.
+
+```powershell
+.\build\Release\brow.exe new MyApp
+.\build\Release\brow.exe validate MyApp\brow.json
+.\build\Release\brow.exe run MyApp\brow.json --backend direct3d12
+.\build\Release\brow-studio.exe MyApp\brow.json
+```
+
+On single-config Linux/macOS builds use `./build/brow` and
+`./build/brow-studio`. `brow-studio-demo` is the original semantic demo
+(`brow-studio --agent-socket ...` also delegates to it).
+
+See [Developer SDK](docs/SDK.md) for the project format, language bindings,
+CLI commands, editor behavior, installation, testing and limitations.

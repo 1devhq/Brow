@@ -3,3 +3,7 @@
 *.bmp
 *.sock
 __pycache__/
+
+/bindings/rust/target/
+/bindings/python/*.egg-info/
+/dist/
