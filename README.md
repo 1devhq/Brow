@@ -74,6 +74,23 @@ the same JSONL protocol. Live Studio agent sockets are Linux-only; Windows
 rejects `--agent-socket` explicitly until a secured local transport is implemented.
 The Windows CI job builds and tests the port, including the software renderer.
 
+## Write an application
+
+Brow now has an experimental reusable C++ application builder, not just Studio.
+See [the counter example](examples/counter.cpp) for state, typed actions,
+bound labels, buttons and switches. Mouse and keyboard activation use the same
+kernel as JSONL requests.
+
+After building, run `brow-counter` (Windows: `build/Release/brow-counter.exe`).
+Pass `--agent` for a standalone headless instance or `--screenshot counter.bmp`
+for a software-rendered preview. The headless instance does not control the
+running GUI.
+
+For an external CMake project, add Brow as a subdirectory and link your executable
+to `Brow::ui` (GUI build enabled). Include `brow/app.hpp`.
+The current builder uses a fixed vertical layout of at most 18 widgets;
+text editing, scrolling, nested layouts and Rust bindings are not yet available.
+
 ## Agent workflow
 
 Send newline-delimited JSON to `brow-agent`:
