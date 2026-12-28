@@ -1,4 +1,4 @@
-#include "brow/editor.hpp"
+#include "brow/designer.hpp"
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -21,10 +21,10 @@ void save_file(const std::filesystem::path& path,const std::string& text,const s
         std::filesystem::rename(temp,path);
     }catch(...){std::error_code ec;std::filesystem::remove(temp,ec);throw;}
 }
-int run_native(App& app,const std::vector<std::string>& args,const std::function<bool(App&)>& hook={}){
+int run_native(App& app,const std::vector<std::string>& args,const std::function<bool(App&)>& hook={},const std::filesystem::path* designer_base=nullptr){
     std::vector<std::string> storage{"brow-editor"};storage.insert(storage.end(),args.begin(),args.end());
     std::vector<char*> argv;for(auto& a:storage)argv.push_back(a.data());argv.push_back(nullptr);
-    return run_until(app,static_cast<int>(storage.size()),argv.data(),hook);
+    return designer_base?run_designer(app,static_cast<int>(storage.size()),argv.data(),hook,*designer_base):run_until(app,static_cast<int>(storage.size()),argv.data(),hook);
 }
 void host_status(App& app,std::string message){if(message.size()>editor_source_limit)message.resize(editor_source_limit);app.input("internal.status",std::move(message),app.kernel().revision());}
 std::filesystem::path utf8_path(const std::string& path){return std::filesystem::path(std::u8string(path.begin(),path.end()));}
@@ -44,18 +44,11 @@ int edit_project_file(const std::filesystem::path& input,bool studio,const std::
                 }catch(const std::exception& e){host_status(app,e.what());}
                 app.activate("internal.clear");
             }
-            return command=="preview"||command=="discard";
+            return command=="discard";
         };
-        int rc=run_native(*editor,args,hook);if(rc||one_shot)return rc;
+        auto base=path.parent_path();int rc=run_native(*editor,args,hook,&base);if(rc||one_shot)return rc;
         source=editor->kernel().state().at("source").asString();const auto command=editor->kernel().state().at("command").asString();
         if(command=="discard")return 0;
-        if(command=="preview"){
-            try{
-                auto preview=build_project(parse_json(source),{},path.parent_path());
-                int result=run_native(*preview,{});status=result?"Preview exited with error "+std::to_string(result):"Preview closed. Draft preserved.";
-            }catch(const std::exception& e){status=e.what();}
-            continue;
-        }
         if(source==original)return 0;
         status="Unsaved changes. Save, or choose Discard & close.";
     }

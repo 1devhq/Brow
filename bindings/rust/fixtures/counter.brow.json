@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "title": "Brow Counter",
+  "state": {"count": 0, "enabled": true},
+  "actions": [
+    {"id": "increment", "steps": [{"op": "increment", "state": "count"}],
+      "disabled_when": {"state": "enabled", "equals": false, "reason": "Counter disabled"}},
+    {"id": "reset", "steps": [{"op": "set", "state": "count", "value": 0}]},
+    {"id": "enabled", "parameters": {"enabled": {"type": "boolean"}},
+      "steps": [{"op": "parameter", "state": "enabled", "parameter": "enabled"}]}
+  ],
+  "widgets": [
+    {"kind": "card", "id": "counter", "label": "Counter", "children": [
+      {"kind": "label", "id": "count", "label": "Count", "state": "count"},
+      {"kind": "row", "id": "buttons", "children": [
+        {"kind": "button", "id": "inc", "label": "Increment", "action": "increment", "variant": "primary"},
+        {"kind": "button", "id": "reset", "label": "Reset", "action": "reset"}
+      ]},
+      {"kind": "checkbox", "id": "enabled", "label": "Enable counter", "state": "enabled", "action": "enabled"}
+    ]}
+  ],
+  "agent_actions": ["increment", "reset", "enabled"]
+}

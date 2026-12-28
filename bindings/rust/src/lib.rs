@@ -121,8 +121,8 @@ impl Drop for App { fn drop(&mut self) { unsafe { brow_app_destroy(self.handle);
 #[cfg(test)]
 mod tests {
     use super::*;
-    const COUNTER: &str = include_str!("../../../examples/projects/counter.brow.json");
-    const HOST: &str = include_str!("../../../examples/projects/host.brow.json");
+    const COUNTER: &str = include_str!("../fixtures/counter.brow.json");
+    const HOST: &str = include_str!("../fixtures/host.brow.json");
     #[test]
     fn counter_and_revision() {
         let mut app=App::from_json(COUNTER).unwrap();

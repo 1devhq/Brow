@@ -1,4 +1,4 @@
-#include "brow/editor.hpp"
+#include "brow/designer.hpp"
 #include "brow/protocol.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -25,6 +25,24 @@ int main(){
         CHECK(build_project(parse_json(editor->kernel().state().at("source").asString()))->widgets().size()==7);
         CHECK(editor->activate("preview")["ok"].asBool());CHECK(editor->kernel().state().at("command").asString()=="preview");
         CHECK(editor->input("source","{",editor->kernel().revision())["ok"].asBool());CHECK(editor->activate("validate")["ok"].asBool());CHECK(editor->kernel().state().at("status").asString()!="Project valid");
+        auto spans=json_spans(R"({"key": "escaped\" quote", "n": -2.5e2, "ok": true})");
+        CHECK(std::any_of(spans.begin(),spans.end(),[](auto v){return v.kind==JsonToken::Key;}));
+        CHECK(std::any_of(spans.begin(),spans.end(),[](auto v){return v.kind==JsonToken::Number;}));
+        CHECK(std::any_of(spans.begin(),spans.end(),[](auto v){return v.kind==JsonToken::Literal;}));
+        auto design=starter_project();drop_editor_widget(design,"","text","counter",DropMode::Inside);
+        auto view=build_project(design);CHECK(view->widgets().size()==7);
+        drop_editor_widget(design,"text.1","","inc",DropMode::Before);view=build_project(design);
+        auto text=std::find_if(view->widgets().begin(),view->widgets().end(),[](const Widget& w){return w.id=="text.1";});
+        CHECK(text!=view->widgets().end()&&text->parent=="buttons"&&(text+1)->id=="inc");
+        const auto preserved=design;try{drop_editor_widget(design,"counter","","buttons",DropMode::Inside);throw std::runtime_error("accepted cyclic drop");}catch(const std::invalid_argument&){}CHECK(design==preserved);
+        PreviewDebugger debug;debug.breakpoint="increment";auto preview=build_project(starter_project());
+        CHECK(debug.dispatch(*preview,"inc",std::nullopt,0)["kind"].asString()=="debug-paused");
+        CHECK(debug.pending()&&preview->kernel().state().at("count").asInt()==0);
+        CHECK(debug.step(*preview)["ok"].asBool()&&preview->kernel().state().at("count").asInt()==1);
+        CHECK(debug.events().back().changes["count"]["before"].asInt()==0);
+        CHECK(debug.events().back().changes["count"]["after"].asInt()==1);
+        CHECK(debug.dispatch(*preview,"inc",std::nullopt,0)["ok"].asBool());
+        CHECK(!debug.step(*preview)["ok"].asBool());
         std::cout<<"Project, layout palette and editor model: PASS\n";return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

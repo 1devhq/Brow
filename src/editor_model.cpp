@@ -1,4 +1,4 @@
-#include "brow/editor.hpp"
+#include "brow/designer.hpp"
 #include <algorithm>
 #include <set>
 #include <stdexcept>
@@ -78,9 +78,37 @@ void move_editor_widget(Json& project,std::string id,int direction){
     auto it=std::find_if(indices.begin(),indices.end(),[&](auto i){return list[i]["id"].asString()==id;});auto n=std::distance(indices.begin(),it)+direction;
     if(n>=0&&n<static_cast<decltype(n)>(indices.size())){std::swap(list[*it],list[indices[static_cast<std::size_t>(n)]]);normalize(j);valid(j);project=std::move(j);}
 }
+void drop_editor_widget(Json& project,std::string id,std::string kind,std::string target,DropMode mode){
+    auto j=flatten_project(project);auto& list=j["widgets"];std::string parent;
+    if(!target.empty()){
+        auto* hit=find(list,target);if(!hit)throw std::invalid_argument("Unknown drop target");
+        parent=mode==DropMode::Inside?target:hit->get("parent","").asString();
+    }
+    if(!id.empty()&&id==target)throw std::invalid_argument("Cannot drop onto itself");
+    if(id.empty()){
+        std::set<std::string> old;for(const auto& w:list)old.insert(w["id"].asString());
+        add_editor_widget(j,kind,parent);
+        for(const auto& w:j["widgets"])if(!old.contains(w["id"].asString())){id=w["id"].asString();break;}
+    }else{
+        auto* w=find(list,id);if(!w)throw std::invalid_argument("Unknown dragged widget");
+        if(parent.empty())w->removeMember("parent");else (*w)["parent"]=parent;
+    }
+    auto& all=j["widgets"];Json moved,remaining=array();
+    for(const auto& w:all)if(w["id"].asString()==id)moved=w;
+    else remaining.append(w);
+    Json reordered=array();bool inserted=false;
+    for(const auto& w:remaining){
+        const bool hit=w["id"].asString()==target;
+        if(hit&&mode==DropMode::Before){reordered.append(moved);inserted=true;}
+        reordered.append(w);
+        if(hit&&mode==DropMode::After){reordered.append(moved);inserted=true;}
+    }
+    if(!inserted)reordered.append(moved);
+    all=std::move(reordered);normalize(j);valid(j);project=std::move(j);
+}
 std::unique_ptr<App> editor_model(std::string source,std::string status,bool studio){
     if(source.size()>editor_source_limit)throw std::invalid_argument("Editor source limit is 16 KiB");
-    State initial{{"source",source},{"status",status},{"summary",""},{"tree",array()},{"actions",array()},{"palette","label"},{"target",""},{"selected",""},{"label",""},{"parent",""},{"command",""},{"internal",false}};
+    State initial{{"source",source},{"status",status},{"summary",""},{"tree",array()},{"actions",array()},{"palette","label"},{"target",""},{"selected",""},{"label",""},{"parent",""},{"command",""},{"internal",false},{"design",true},{"paused",false},{"breakpoint",""}};
     try{inspect(initial,parse_json(source,editor_source_limit));}catch(const std::exception& e){initial["status"]=e.what();}
     auto app=std::make_unique<App>(studio?"Brow Studio — workspace":"Brow Editor");
     for(auto& [id,v]:initial)app->state(id,v);
@@ -90,7 +118,8 @@ std::unique_ptr<App> editor_model(std::string source,std::string status,bool stu
     app->setter("source.set","Edit source","source",source_schema).setter("palette.set","Choose widget","palette",choice)
         .setter("target.set","Set palette parent","target",field).setter("selected.set","Select ID","selected",field)
         .setter("label.set","Edit label","label",field).setter("parent.set","Edit parent","parent",field)
-        .setter("status.set","Update status","status",message);
+        .setter("status.set","Update status","status",message)
+        .setter("design.set","Design mode","design",{"boolean"},"enabled").setter("pause.set","Pause actions","paused",{"boolean"},"enabled").setter("breakpoint.set","Breakpoint action ID","breakpoint",field);
     auto action=[&](std::string id,std::function<void(State&)> f){app->action({id,id,Effect::LocalWrite,{},{},[f](State& s,const Json&)->Error{f(s);return {};}});};
     action("validate",[](State& s){change(s,[](Json&){},false);});
     action("format",[](State& s){change(s,[](Json&){});});
@@ -102,15 +131,18 @@ std::unique_ptr<App> editor_model(std::string source,std::string status,bool stu
     action("down",[](State& s){change(s,[&](Json& j){move_editor_widget(j,s["selected"].asString(),1);});});
     action("clear_command",[](State& s){s["command"]="";});
     for(auto cmd:{"save","preview"})action(cmd,[cmd](State& s){change(s,[](Json&){},false);if(s["status"].asString()=="Project valid")s["command"]=cmd;});
+    for(auto cmd:{"step","reset_preview"})action(cmd,[cmd](State& s){s["command"]=cmd;});
     action("discard",[](State& s){s["command"]="discard";});
     app->begin(WidgetKind::Toolbar,"toolbar")
         .button("save","Save","save").button("validate","Validate","validate").button("format","Format","format")
-        .button("preview","Run preview","preview").button("discard","Discard & close","discard").end()
+        .button("preview","Restart preview","preview").button("discard","Discard & close","discard").end()
         .label("status","Status","status").label("summary","Project","summary")
+        .begin(WidgetKind::Toolbar,"debug.toolbar").toggle("design","Design mode","design","design.set").toggle("paused","Pause actions","paused","pause.set").button("step","Step","step").end()
+        .text("breakpoint","Breakpoint action ID","breakpoint","breakpoint.set")
         .begin(WidgetKind::Row,"workspace")
             .begin(WidgetKind::Column,"source.column")
                 .begin(WidgetKind::Card,"source.card","Project source")
-                    .text("source","JSON · Ctrl+Enter to commit","source","source.set",true)
+                    .code("source","JSON · Ctrl+Enter to commit","source","source.set")
                 .end()
                 .begin(WidgetKind::Panel,"semantics","Semantic actions")
                     .begin(WidgetKind::Scroll,"action.scroll").data(WidgetKind::Table,"actions","Action | Enabled | Params","actions").end()
@@ -119,7 +151,7 @@ std::unique_ptr<App> editor_model(std::string source,std::string status,bool stu
             .begin(WidgetKind::Column,"tools")
                 .begin(WidgetKind::Card,"palette.card","Widget palette")
                     .choice(WidgetKind::Select,"palette","Widget type","palette","palette.set",palette)
-                    .text("target","Parent ID (empty = root)","target","target.set").button("add","Add widget","add")
+                    .text("target","Parent ID (empty = root)","target","target.set").button("add","Add / drag widget","add")
                 .end()
                 .begin(WidgetKind::Card,"tree.card","Widget hierarchy")
                     .begin(WidgetKind::Scroll,"tree.scroll").data(WidgetKind::Tree,"tree","Widget IDs","tree").end()
@@ -140,7 +172,7 @@ std::unique_ptr<App> editor_model(std::string source,std::string status,bool stu
     LayoutStyle tools_width;tools_width.weight=1;tools_width.min_width=280;app->layout("tools",tools_width);
     LayoutStyle source_height;source_height.min_height=465;app->layout("source",source_height);
     LayoutStyle scroll;scroll.viewport_height=150;app->layout("action.scroll",scroll).layout("tree.scroll",scroll);
-    LayoutStyle workspace;workspace.responsive_cell=430;app->layout("workspace",workspace);
+    LayoutStyle workspace;workspace.responsive_cell=280;app->layout("workspace",workspace);
     app->variant("save",Variant::Primary).variant("discard",Variant::Quiet).variant("remove",Variant::Danger);
     app->agent_actions({});app->seal();return app;
 }

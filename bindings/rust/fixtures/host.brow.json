@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "title": "Host action demo",
+  "state": {"count": 0},
+  "actions": [{"id": "double", "host": true}],
+  "widgets": [
+    {"kind": "label", "id": "value", "label": "Value", "state": "count"},
+    {"kind": "button", "id": "double", "label": "Double + one", "action": "double", "variant": "primary"}
+  ],
+  "agent_actions": ["double"]
+}

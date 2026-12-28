@@ -6,7 +6,7 @@ jobs:
     container: archlinux:base
     steps:
       - name: Install build dependencies
-        run: pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf jsoncpp sdl3 freetype2 fontconfig harfbuzz fribidi libutf8proc at-spi2-core glib2 ttf-dejavu python rust
+        run: pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf jsoncpp sdl3 freetype2 fontconfig harfbuzz fribidi libutf8proc at-spi2-core glib2 ttf-dejavu python python-pip python-setuptools python-wheel rust
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
@@ -16,6 +16,16 @@ jobs:
           export BROW_LIB_DIR="$PWD/build"
           export LD_LIBRARY_PATH="$BROW_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           cargo test --manifest-path bindings/rust/Cargo.toml
+      - name: Package SDK and Studio
+        run: |
+          cpack --config build/CPackConfig.cmake -G TGZ -B dist
+          python -m pip wheel --no-deps --no-build-isolation bindings/python -w dist
+          cargo package --manifest-path bindings/rust/Cargo.toml --allow-dirty --no-verify
+          cp bindings/rust/target/package/*.crate dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brow-linux-distribution
+          path: dist/*
       - run: ./build/brow-studio --screenshot build/brow-studio.bmp
       - name: Install Vulkan software driver and shader compiler
         run: pacman -S --noconfirm --needed vulkan-swrast glslang xorg-server-xvfb xorg-xauth
@@ -48,6 +58,17 @@ jobs:
           $env:BROW_LIB_DIR = "$PWD/build/Release"
           $env:PATH = "$env:BROW_LIB_DIR;$env:PATH"
           cargo test --manifest-path bindings/rust/Cargo.toml
+      - name: Package SDK and Studio (Windows)
+        shell: pwsh
+        run: |
+          cpack --config build/CPackConfig.cmake -C Release -G ZIP -B dist
+          python -m pip wheel --no-deps bindings/python -w dist
+          cargo package --manifest-path bindings/rust/Cargo.toml --allow-dirty --no-verify
+          Copy-Item bindings/rust/target/package/*.crate dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brow-windows-distribution
+          path: dist/*
       - name: Upload software-rendered screenshot
         uses: actions/upload-artifact@v4
         with:
@@ -75,3 +96,13 @@ jobs:
           export BROW_LIB_DIR="$PWD/build"
           export DYLD_LIBRARY_PATH="$BROW_LIB_DIR${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
           cargo test --manifest-path bindings/rust/Cargo.toml
+      - name: Package SDK and Studio (macOS)
+        run: |
+          cpack --config build/CPackConfig.cmake -G TGZ -B dist
+          python3 -m pip wheel --no-deps bindings/python -w dist
+          cargo package --manifest-path bindings/rust/Cargo.toml --allow-dirty --no-verify
+          cp bindings/rust/target/package/*.crate dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brow-macos-distribution
+          path: dist/*

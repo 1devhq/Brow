@@ -34,6 +34,7 @@ struct Widget {
     std::string asset; // Icon glyph or developer-supplied local BMP filename.
     LayoutStyle layout;
     Variant variant=Variant::Default;
+    bool json_highlight=false;
 };
 struct Theme {
     unsigned background=0x10141b, surface=0x202834, border=0x394555,
@@ -75,6 +76,7 @@ public:
     App& slider(std::string id,std::string caption,std::string state,std::string action,int min=0,int max=100,int step=1);
     App& number(std::string id,std::string caption,std::string state,std::string action,int min=0,int max=100,int step=1);
     App& text(std::string id,std::string caption,std::string state,std::string action,bool multiline=false);
+    App& code(std::string id,std::string caption,std::string state,std::string action);
     App& choice(WidgetKind kind,std::string id,std::string caption,std::string state,std::string action,std::vector<std::string> options);
     App& progress(std::string id,std::string caption,std::string state,int min=0,int max=100);
     App& data(WidgetKind kind,std::string id,std::string caption,std::string state);

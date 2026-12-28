@@ -1,0 +1,126 @@
+1License
+Version 1.0
+
+Copyright remains with the respective copyright holders of the software.
+
+1. Scope
+
+"Covered Software" means original software, source code, documentation and
+other material expressly made available under this license, and modifications
+of that material that require permission under applicable copyright law.
+"Modified Covered Software" includes forks, adaptations and derivatives of the
+Covered Software, including additions that form part of a modified version
+of the Covered Software itself.
+
+An "Independent Work" is separately authored material that does not contain
+or modify protected expression from the Covered Software, other than using
+its public interfaces, linking to it or communicating with it. An Independent
+Work is not Covered Software merely because it uses, depends on, links to,
+or is packaged with the Covered Software.
+
+This license applies only to material for which the relevant copyright
+holders have authorized its use under these terms. Third-party material
+remains subject to its own applicable licenses. Nothing in this license
+restricts rights separately granted under another valid license.
+
+2. Permissions
+
+Subject to this license, each contributor grants you a worldwide,
+royalty-free, nonexclusive copyright license to use, copy, study, execute,
+modify, build, and distribute their Covered Software, in source or compiled
+form, for commercial or noncommercial purposes.
+
+You may make and use private modifications without making their source public.
+You may develop, distribute, license, and sell Independent Works under terms
+of your choice, including proprietary terms, subject to section 3 for any
+Covered Software distributed with them.
+
+3. Redistribution and reciprocal licensing
+
+When distributing Covered Software, whether modified or unmodified:
+
+(a) Preserve applicable copyright, attribution, and license notices and
+    provide a copy of this license. Identify material modifications and
+    their date in a reasonably accessible notice.
+
+(b) License the Covered Software, including modifications to it, under
+    this same version of 1License. You may not relicense those portions
+    under a different license without separate permission from all
+    relevant rights holders, or impose additional terms that restrict
+    recipients' exercise of their rights under this license.
+
+(c) If you distribute a compiled form, make the complete corresponding
+    source of the Covered Software, including your modifications and
+    the build instructions and scripts necessary to reproduce that
+    distributed covered portion, available to recipients at no monetary
+    charge. Reasonable, prominent instructions and a reliable free source
+    download may satisfy this obligation. You need not disclose the source
+    of an Independent Work merely because it uses the Covered Software.
+
+(d) Each recipient obtains the permissions in this license directly from
+    the respective licensors. This license does not require publication
+    to the general public solely because you privately modified or used
+    the Covered Software.
+
+4. Commercial use and no direct monetary sale
+
+Commercial use is permitted. You may use Covered Software and forks in
+businesses, internal systems, services, and in Independent Works that are
+sold for money.
+
+You may not require monetary payment to obtain a copy of, license to,
+download of, or access to the Covered Software itself as a product,
+whether in original, renamed, modified, source, or compiled form. The
+prohibition includes mandatory payments, paywalls, and subscriptions
+charged specifically for access to Covered Software itself. "Monetary
+payment" includes cash, electronic money, and payments made with
+transferrable monetary equivalents.
+
+You may charge money for Independent Works, genuine unrelated products or
+services, hosting, technical support, consulting, training, and commissioned
+development. You may distribute Covered Software with a paid Independent
+Work, provided that no separate fee or mandatory payment is charged for
+the Covered Software itself and the obligations in section 3 are met.
+
+You may accept genuinely voluntary donations that are not required to
+obtain the Covered Software. Renaming, superficially wrapping, or bundling
+a fork primarily as a means of selling the Covered Software itself does
+not create an Independent Work exemption.
+
+5. Third-party rights and names
+
+This license does not grant permission to use a licensor's trademarks,
+branding or names to imply endorsement, or grant any other rights beyond
+those expressly stated. Third-party components and dependencies retain
+their own license conditions. No patent license is granted except to the
+extent one is necessarily implied under applicable law.
+
+6. Term and termination
+
+Permissions continue as long as you comply with the applicable conditions.
+If you materially violate this license, the permissions granted to you
+under it terminate. If you promptly cure a violation within 30 days of
+learning of it, your permissions under this license are reinstated unless
+the relevant licensor has explicitly notified you otherwise. Termination
+does not terminate the licenses of downstream recipients who are compliant.
+Rights granted under separate licenses are unaffected.
+
+7. Disclaimer and limitation
+
+To the maximum extent allowed by applicable law, the Covered Software is
+provided as-is, without warranties or guarantees, express or implied,
+including fitness for a purpose, quality, noninfringement, or uninterrupted
+operation. To that extent, no contributor is liable for loss or damage
+arising from use, inability to use, or distribution of Covered Software,
+whether in contract, tort or otherwise, except where such liability cannot
+lawfully be excluded.
+
+8. General provisions
+
+If a provision is unenforceable, the remainder continues to apply to the
+extent permitted by law. No later version automatically applies to software
+licensed under this version unless expressly authorized by its copyright
+holders.
+
+1License 1.0 is a custom source-available license. It is not an OSI-approved
+open-source license. This text is not the GNU GPL, LGPL or MPL.

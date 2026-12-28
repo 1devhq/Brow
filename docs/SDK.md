@@ -223,28 +223,74 @@ children into a flat parent-linked list. Removing a subtree preserves state and
 actions since they may be shared.
 
 Save is explicit, uses a temporary file and replacement, and refuses if
-the source changed externally. The editor does not execute code in JSON.
-Run preview closes the editor temporarily, runs the draft with the native
-Brow frontend, then reopens the draft when preview closes. Closing with an
-unsaved committed draft restores the editor; choose Save or Discard & close.
+the source changed externally. Closing with an unsaved committed draft restores
+the editor; choose Save or Discard & close.
 
-`brow-studio` opens the workspace start page, supports project creation and
-opening, and integrates the editor, inspector, validation and native preview.
-`brow-studio PROJECT.json` opens a project directly. The old semantic
-demonstration remains `brow-studio-demo`; the older `--agent-socket` option
-on `brow-studio` still routes to that demo.
+### Live visual designer
+
+The left pane uses Brow's normal widgets, and the right pane renders the actual
+project with Brow's normal widget engine in a composited render target. Source
+edits rebuild the preview immediately; invalid drafts retain the last valid
+render and disable preview interaction. Restart preview resets runtime state.
+The highlighted JSON editor uses monospace tokens for keys, strings, numbers,
+literals and punctuation (lexical highlighting, not a full language server).
+
+- **Design mode:** select a palette type and drag Add / drag widget into the
+  preview. Drag an existing widget to move it. Drop on the middle of a container
+  to nest inside, or near the top/bottom of a widget to insert before/after.
+  Invalid placements and cycles are rejected without rewriting the document.
+  Click a preview widget to load its properties. Drop into blank preview space
+  to move/add at the root. Layout remains responsive, not absolute positioning.
+- **Interact mode:** disable Design mode to use native buttons, sliders, text,
+  scrolling and other controls. Preview state is isolated from project source.
+- **Semantic debugger:** enable Pause actions to stop before each mutation, or
+  enter a specific action ID as a breakpoint. Step commits one pending action;
+  the debugger shows the revision, result, changed state values and current
+  state. It keeps the latest 128 results in memory. An invalid/stale action
+  is rejected through the normal kernel. Restart preview clears the trace.
+  Source changes reset the runtime and debugger.
+
+`brow-studio` opens the workspace start page; `brow-studio PROJECT.json`
+opens the integrated designer directly. `brow-editor PROJECT.json` opens it
+standalone. The original semantic demonstration remains `brow-studio-demo`;
+the older `--agent-socket` option still routes to that demo.
+
+## Distribution packages
+
+After building, generate a native SDK archive:
+
+```sh
+cpack --config build/CPackConfig.cmake -B dist
+```
+
+For Visual Studio add `-C Release`. Windows produces ZIP; Linux and macOS
+produce tar.gz. Native archives contain the CLI, Studio, editor, C ABI,
+header, sample projects and documentation. Windows also includes vcpkg's
+app-local DLLs; a matching MSVC runtime is required. Linux/macOS archives
+require the runtime dependencies described in the README (not standalone
+AppImage/DMG packages).
+
+CI builds and uploads a platform-native archive, pure-Python SDK wheel and
+Rust .crate archive under each platform's distribution artifact. Wheels and
+Rust crates require the matching native SDK library. To build language packages:
+
+```sh
+python -m pip wheel --no-deps bindings/python -w dist
+cargo package --manifest-path bindings/rust/Cargo.toml --allow-dirty --no-verify
+```
+
+These are downloadable CI artifacts, not public PyPI/crates.io or OS package
+registry releases. No installer signing or cross-architecture portability is
+claimed.
 
 ### Current limits
 
-This is the first developer ecosystem release, not a full IDE. The editor has
-a 16 KiB source limit, no WYSIWYG drag/drop, syntax coloring, code completion,
-multi-file tabs, integrated compiler/debugger, live side-by-side preview, or
-custom shader/painter authoring. Host-bound apps must be compiled or launched
-through their SDK host. Project files do not embed or execute script code.
-No Python wheels, crates.io release, Windows installer, or bundled
-dependencies are published. Runtime GUI capabilities depend on the platform
-backend and current accessibility implementation.
-
+The editor is limited to 16 KiB JSON source. The visual designer supports
+structural drag/drop, not freeform positioning or handles for sizing. It is a
+semantic action debugger, not a C/C++/Rust/Python source-level debugger.
+The preview pane does not yet expose its own OS accessibility tree; the
+editor controls remain accessible. No multi-file tabs, code completion,
+custom painter/shader authoring or host callback execution within Studio.
 ## Tests
 
 CTest exercises C ABI ownership, callbacks, transaction rollback, CLI

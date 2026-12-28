@@ -1,4 +1,6 @@
 #include "brow/app.hpp"
+#include "brow/designer.hpp"
+#include "brow/effects.hpp"
 #include "brow/animation.hpp"
 #include "brow/scroll.hpp"
 #include "brow/renderer.hpp"
@@ -48,6 +50,8 @@ struct Window {
     std::size_t drag_scroll=none,previous_modal_focus=none;bool dragging_scroll=false,modal_active=false;float drag_origin=0,drag_value=0,saved_root_scroll=0;
     std::string error,composition;TextBuffer editor;Canvas* canvas=nullptr;std::size_t visual_text_start=0;
     std::uint64_t edit_revision=0;
+    int ime_offset_x=0;
+    std::function<Json(std::string,std::optional<Json>,std::uint64_t)> dispatch;
     std::vector<Motion> hover,press_motion;
     std::vector<Tween> visual;
     WidgetLayout layout;
@@ -99,11 +103,12 @@ struct Window {
     bool enabled(std::size_t i)const{return i<enabled_cache.size()&&enabled_cache[i];}
     void ensure_visible(std::size_t i){scrolling.ensure_visible(i);}
     void result(const Json& j){error=j["ok"].asBool()?"":j["error"]["message"].asString();refresh();}
-    void set(std::size_t i,Json v){result(app.input(widget(i).id,std::move(v),app.kernel().revision()));}
-    void toggle(std::size_t i){result(app.activate(widget(i).id));}
+    Json input_value(std::size_t i,Json v,std::uint64_t rev){return dispatch?dispatch(widget(i).id,std::move(v),rev):app.input(widget(i).id,std::move(v),rev);}
+    void set(std::size_t i,Json v){result(input_value(i,std::move(v),app.kernel().revision()));}
+    void toggle(std::size_t i){result(dispatch?dispatch(widget(i).id,std::nullopt,app.kernel().revision()):app.activate(widget(i).id));}
     bool close_edit(bool commit){
         if(editing==none)return true;
-        if(commit&&editor.text()!=value(widget(editing)).asString()){auto j=app.input(widget(editing).id,editor.text(),edit_revision);result(j);if(!j["ok"].asBool())return false;}
+        if(commit&&editor.text()!=value(widget(editing)).asString()){auto j=input_value(editing,editor.text(),edit_revision);result(j);if(!j["ok"].asBool())return false;}
         editing=none;composition.clear();if(window)SDL_StopTextInput(window);return true;
     }
     void start_edit(std::size_t i){if(editing==i)return;if(!close_edit(true))return;editing=i;editor.reset(value(widget(i)).asString());visual_text_start=0;edit_revision=app.kernel().revision();if(window)SDL_StartTextInput(window);}
@@ -307,14 +312,30 @@ struct Window {
                         auto end=str.find('\n',start);if(end==std::string::npos)end=str.size();
                         if(editing==i&&editor.has_selection()){
                             auto [a,b]=editor.selection();auto l=std::max(a,start),rr=std::min(b,end);
-                            if(l<rr){float x1=c.measure(std::string_view(str).substr(start,l-start),t().font),x2=c.measure(std::string_view(str).substr(start,rr-start),t().font);c.rect({r.x+10+x1,y,std::max(1.f,x2-x1),float(t().font+3)},mix(surface,accent,0.38f));}
+                            if(l<rr){float x1=c.measure(std::string_view(str).substr(start,l-start),t().font,false,w.json_highlight),x2=c.measure(std::string_view(str).substr(start,rr-start),t().font,false,w.json_highlight);c.rect({r.x+10+x1,y,std::max(1.f,x2-x1),float(t().font+3)},mix(surface,accent,0.38f));}
                         }
-                        c.text(r.x+10,y,std::string_view(str).substr(start,end-start),t().font,fg);
+                        auto line=std::string_view(str).substr(start,end-start);
+                        if(w.json_highlight){
+                            for(auto token:json_spans(line)){
+                                Color tone=fg;
+                                switch(token.kind){
+                                case JsonToken::Key:tone=accent;break;
+                                case JsonToken::String:tone=mix(fg,{104,193,125},0.65f);break;
+                                case JsonToken::Number:tone=mix(fg,{243,173,95},0.65f);break;
+                                case JsonToken::Literal:tone=mix(fg,{153,122,243},0.65f);break;
+                                case JsonToken::Punctuation:tone=muted;break;
+                                case JsonToken::Invalid:tone=color(t().danger);break;
+                                default:break;
+                                }
+                                float xx=r.x+10+c.measure(line.substr(0,token.start),t().font,false,true);
+                                c.text(xx,y,line.substr(token.start,token.length),t().font,tone,false,true);
+                            }
+                        }else c.text(r.x+10,y,line,t().font,fg);
                         if(editing==i&&cursor>=start&&cursor<=end){
-                            float xx=r.x+10+c.measure(std::string_view(str).substr(start,cursor-start),t().font);
+                            float xx=r.x+10+c.measure(std::string_view(str).substr(start,cursor-start),t().font,false,w.json_highlight);
                             if(!composition.empty()){c.text(xx,y,composition,t().font,accent);float cw=c.measure(composition,t().font);c.line(xx,y+t().font+2,xx+cw,y+t().font+2,accent);}
                             c.line(xx,y,xx,y+t().font+2,accent);
-                            if(window){SDL_Rect area{static_cast<int>(r.x),static_cast<int>(y),static_cast<int>(r.w),t().font+5};SDL_SetTextInputArea(window,&area,static_cast<int>(xx-r.x));}
+                            if(window){SDL_Rect area{static_cast<int>(r.x)+ime_offset_x,static_cast<int>(y),static_cast<int>(r.w),t().font+5};SDL_SetTextInputArea(window,&area,static_cast<int>(xx-r.x));}
                         }
                         if(end==str.size()||k==WidgetKind::Text)break;
                         start=end+1;y+=t().font+4;
@@ -359,7 +380,7 @@ struct Window {
         auto end=str.find('\n',start);if(end==std::string::npos)end=str.size();
         auto line=std::string_view(str).substr(start,end-start);auto bs=grapheme_boundaries(line);
         std::size_t lo=0,hi=bs.size()-1;float local=std::max(0.f,x-r.x-10);
-        while(lo<hi){auto mid=(lo+hi)/2;float a=canvas->measure(line.substr(0,bs[mid]),t().font),b=canvas->measure(line.substr(0,bs[mid+1]),t().font);if(local>(a+b)*0.5f)lo=mid+1;else hi=mid;}
+        while(lo<hi){auto mid=(lo+hi)/2;float a=canvas->measure(line.substr(0,bs[mid]),t().font,false,widget(editing).json_highlight),b=canvas->measure(line.substr(0,bs[mid+1]),t().font,false,widget(editing).json_highlight);if(local>(a+b)*0.5f)lo=mid+1;else hi=mid;}
         editor.move(start+bs[lo],extend);
     }
     bool accessible(std::size_t id,AccessibleAction action,std::string_view argument){
@@ -530,8 +551,186 @@ int widget_input_smoke_test(){
 }
 #endif
 
+namespace {
+struct DesignerPane {
+    App& editor;SDL_Window* window;Canvas& canvas;Compositor compositor;
+    std::filesystem::path base;
+    std::unique_ptr<App> model;std::unique_ptr<Window> preview;
+    std::unique_ptr<Layer> left_layer,right_layer;
+    PreviewDebugger debugger;
+    std::string observed,diagnostic,drag_id,drag_kind,selected;
+    bool seen=false,valid=false,right_focus=false,dragging=false;
+    float mouse_x=0,mouse_y=0,origin_x=0,origin_y=0;
+    int full_w,full_h,left_w,right_w,preview_h;
+    DesignerPane(App& e,SDL_Window* w,Canvas& c,int width,int height,std::filesystem::path path)
+        :editor(e),window(w),canvas(c),compositor(c),base(std::move(path)){resize(width,height);}
+    void resize(int width,int height){
+        full_w=width;full_h=height;left_w=std::max(1,width*57/100);right_w=std::max(1,width-left_w);preview_h=std::max(1,height-190);
+        left_layer.reset();right_layer.reset();
+        if(preview){preview->width=right_w;preview->height=preview_h;preview->ime_offset_x=left_w;preview->refresh();}
+    }
+    bool design()const{return editor.kernel().state().at("design").asBool();}
+    std::string draft(const Window& ui)const{
+        if(ui.editing!=none&&ui.widget(ui.editing).id=="source")return ui.editor.text();
+        return editor.kernel().state().at("source").asString();
+    }
+    bool sync(Window& ui,bool force=false){
+        auto source=draft(ui);if(!force&&seen&&observed==source)return false;seen=true;observed=source;
+        try{
+            auto next=build_project(parse_json(source,editor_source_limit),[](std::string_view,State&,const Json&)->Error{return {"HOST_UNAVAILABLE","","Run host actions through the SDK"};},base);
+            if(preview&&preview->editing!=none&&window)SDL_StopTextInput(window);
+            preview.reset();model=std::move(next);preview=std::make_unique<Window>(*model,window,right_w,preview_h);
+            preview->canvas=&canvas;preview->ime_offset_x=left_w;
+            preview->dispatch=[this](std::string id,std::optional<Json> v,std::uint64_t rev){
+                debugger.paused=editor.kernel().state().at("paused").asBool();debugger.breakpoint=editor.kernel().state().at("breakpoint").asString();
+                return debugger.dispatch(*model,std::move(id),std::move(v),rev);
+            };
+            debugger.clear();valid=true;diagnostic.clear();
+        }catch(const std::exception& e){valid=false;diagnostic=e.what();}
+        return true;
+    }
+    std::size_t target(float x,float y)const{
+        if(!preview||!valid||x<left_w||y<0||y>=preview_h)return none;
+        for(auto it=preview->layout.placements.rbegin();it!=preview->layout.placements.rend();++it)
+            if(preview->scrolling.clipping(it->widget).contains(x-left_w,y))return it->widget;
+        return none;
+    }
+    void choose(Window& ui,const std::string& id){
+        selected=id;editor.input("selected",id,editor.kernel().revision());editor.activate("select");ui.refresh();
+    }
+    void drop(Window& ui){
+        if(!valid||!preview)return;
+        auto i=target(mouse_x,mouse_y);std::string dst;DropMode mode=DropMode::Inside;
+        if(i!=none){
+            const auto& w=preview->widget(i);dst=w.id;auto box=preview->rect(i);
+            if(!is_container(w.kind)||mouse_y<box.y+box.h*.23f||mouse_y>box.y+box.h*.77f)mode=mouse_y<box.y+box.h*.5f?DropMode::Before:DropMode::After;
+        }
+        try{
+            if(!ui.close_edit(true))return;
+            auto source=editor.kernel().state().at("source").asString();auto j=parse_json(source,editor_source_limit);
+            drop_editor_widget(j,drag_id,drag_kind,dst,mode);auto formatted=format_project(j);
+            if(formatted.size()>editor_source_limit)throw std::invalid_argument("Editor source limit exceeded");
+            auto result=editor.input("source",formatted,editor.kernel().revision());if(!result["ok"].asBool())throw std::runtime_error(result["error"]["message"].asString());
+            editor.activate("validate");ui.refresh();sync(ui);
+        }catch(const std::exception& e){editor.input("internal.status",std::string(e.what()),editor.kernel().revision());ui.refresh();}
+    }
+    bool event(Window& ui,SDL_Event& e){
+        if(e.type==SDL_EVENT_MOUSE_MOTION){mouse_x=e.motion.x;mouse_y=e.motion.y;if(!drag_id.empty()||!drag_kind.empty()){
+            if(std::abs(mouse_x-origin_x)+std::abs(mouse_y-origin_y)>7)dragging=true;
+            if(dragging)return true;
+        }}
+        if(e.type==SDL_EVENT_MOUSE_BUTTON_DOWN&&e.button.button==SDL_BUTTON_LEFT){
+            mouse_x=origin_x=e.button.x;mouse_y=origin_y=e.button.y;drag_id.clear();drag_kind.clear();dragging=false;
+            bool right=mouse_x>=left_w&&mouse_y<preview_h;
+            if(right!=right_focus){if(right){if(!ui.close_edit(true))return true;sync(ui);}else if(preview&&!preview->close_edit(true))return true;right_focus=right;}
+            if(right&&design()){
+                auto i=target(mouse_x,mouse_y);if(i!=none){drag_id=preview->widget(i).id;choose(ui,drag_id);}return true;
+            }
+            if(!right&&design()){
+                auto i=ui.hit(mouse_x,mouse_y);if(i!=none&&ui.widget(i).id=="add")drag_kind=editor.kernel().state().at("palette").asString();
+            }
+        }
+        if(e.type==SDL_EVENT_MOUSE_BUTTON_UP&&e.button.button==SDL_BUTTON_LEFT){
+            mouse_x=e.button.x;mouse_y=e.button.y;
+            if(dragging){if(mouse_x>=left_w&&mouse_y<preview_h)drop(ui);dragging=false;drag_id.clear();drag_kind.clear();ui.pressed=none;return true;}
+            drag_id.clear();drag_kind.clear();
+        }
+        if(e.type==SDL_EVENT_WINDOW_FOCUS_LOST){dragging=false;drag_id.clear();drag_kind.clear();if(preview)preview->event(e);return ui.event(e);}
+        bool mouse=e.type==SDL_EVENT_MOUSE_MOTION||e.type==SDL_EVENT_MOUSE_BUTTON_DOWN||e.type==SDL_EVENT_MOUSE_BUTTON_UP||e.type==SDL_EVENT_MOUSE_WHEEL;
+        float x=e.type==SDL_EVENT_MOUSE_WHEEL?e.wheel.mouse_x:e.type==SDL_EVENT_MOUSE_MOTION?e.motion.x:mouse_x;
+        float y=e.type==SDL_EVENT_MOUSE_WHEEL?e.wheel.mouse_y:e.type==SDL_EVENT_MOUSE_MOTION?e.motion.y:mouse_y;
+        if(mouse&&(x>=left_w||(preview&&!design()&&preview->pressed!=none&&e.type!=SDL_EVENT_MOUSE_BUTTON_DOWN))){
+            if(!preview||(y>=preview_h&&preview->pressed==none))return true;
+            if(design()&&e.type!=SDL_EVENT_MOUSE_WHEEL)return true;
+            if(!valid)return true;
+            if(e.type==SDL_EVENT_MOUSE_MOTION)e.motion.x-=left_w;else if(e.type==SDL_EVENT_MOUSE_WHEEL)e.wheel.mouse_x-=left_w;else e.button.x-=left_w;
+            return preview->event(e);
+        }
+        if(!mouse&&right_focus&&preview&&!design()&&valid)return preview->event(e);
+        return ui.event(e);
+    }
+    bool commands(Window& ui){
+        auto cmd=editor.kernel().state().at("command").asString();
+        if(cmd=="step"||cmd=="preview"||cmd=="reset_preview"){
+            if(cmd=="step"&&preview){preview->result(debugger.step(*model));}
+            else if(cmd!="step")sync(ui,true);
+            editor.activate("internal.clear");ui.refresh();return true;
+        }return false;
+    }
+    bool animate(float dt){return preview&&preview->animate(dt);}
+    void draw(Window& ui){
+        sync(ui);
+        if(!left_layer)left_layer=std::make_unique<Layer>(canvas.native_renderer(),left_w,full_h);
+        if(!right_layer)right_layer=std::make_unique<Layer>(canvas.native_renderer(),right_w,preview_h);
+        compositor.paint(*left_layer,[&](Canvas& c){ui.draw(c);});
+        if(preview)compositor.paint(*right_layer,[&](Canvas& c){
+            preview->draw(c);
+            if(design()){
+                auto outline=[&](Rect r,Color col){if(r.w<=0||r.h<=0)return;c.line(r.x,r.y,r.x+r.w,r.y,col);c.line(r.x,r.y,r.x,r.y+r.h,col);c.line(r.x+r.w,r.y,r.x+r.w,r.y+r.h,col);c.line(r.x,r.y+r.h,r.x+r.w,r.y+r.h,col);};
+                for(const auto& p:preview->layout.placements)if(preview->widget(p.widget).id==selected)outline(preview->scrolling.clipping(p.widget),{124,235,200});
+                if(dragging){auto i=target(mouse_x,mouse_y);if(i!=none)outline(preview->scrolling.clipping(i),{102,180,255});}
+            }
+        });
+        canvas.clear({16,20,27});compositor.composite(*left_layer,{0,0,float(left_w),float(full_h)});
+        if(preview)compositor.composite(*right_layer,{float(left_w),0,float(right_w),float(preview_h)});
+        canvas.line(float(left_w),0,float(left_w),float(full_h),{62,76,92});
+        auto x=float(left_w)+12,y=float(preview_h)+12;
+        canvas.clip({float(left_w),float(preview_h),float(right_w),190});
+        canvas.text(x,y,design()?"DESIGN  ·  Drag palette or widgets":"LIVE PREVIEW  ·  Interact with controls",14,{124,235,200},true);
+        canvas.text(x,y+25,!valid?"Draft invalid; showing last valid preview":debugger.pending()?"Paused before action — Step to commit":"Debugger: revision "+std::to_string(model?model->kernel().revision():0),13,{238,244,253});
+        if(!valid)canvas.text(x,y+49,diagnostic,12,{247,126,138});
+        else if(!debugger.events().empty()){
+            const auto& ev=debugger.events().back();canvas.text(x,y+49,ev.action+"  "+std::to_string(ev.before)+" → "+std::to_string(ev.after)+(ev.result["ok"].asBool()?"  OK":"  rejected"),13,{238,244,253});
+            if(!ev.result["ok"].asBool())canvas.text(x,y+71,ev.result["error"]["message"].asString(),12,{247,126,138});
+            canvas.text(x,y+93,encode(ev.changes),12,{151,166,188},false,true);
+            canvas.text(x,y+117,"Trace: "+std::to_string(debugger.events().size())+" actions",12,{151,166,188});
+        }
+        if(valid&&model){Json state(::Json::objectValue);for(const auto& [k,v]:model->kernel().state())state[k]=v;canvas.text(x,y+140,"State: "+encode(state),12,{151,166,188},false,true);}
+        canvas.reset_clip();
+        if(dragging){auto label=drag_id.empty()?drag_kind:drag_id;auto r=Rect{std::clamp(mouse_x+10,0.f,std::max(0.f,float(full_w)-180)),std::clamp(mouse_y+10,0.f,std::max(0.f,float(full_h)-32)),180,32};canvas.rounded(r,7,{40,67,83});canvas.text(r.x+8,r.y+7,label,14,{238,244,253});}
+    }
+};
+}
+#ifdef BROW_WIDGET_TESTING
+int designer_input_smoke_test(){
+    if(!SDL_Init(0))return 1;
+    auto* surface=SDL_CreateSurface(1440,850,SDL_PIXELFORMAT_RGBA32);
+    auto* renderer=surface?SDL_CreateSoftwareRenderer(surface):nullptr;
+    int rc=0;
+    try{
+        if(!renderer)throw std::runtime_error("software renderer unavailable");
+        Canvas canvas(renderer);auto editor=editor_model(format_project(starter_project()));
+        DesignerPane pane(*editor,nullptr,canvas,1440,850,{});
+        Window ui(*editor,nullptr,pane.left_w,pane.full_h);ui.canvas=&canvas;
+        pane.draw(ui);
+        auto rect_for=[&](const std::string& id){for(std::size_t i=0;i<pane.model->widgets().size();++i)if(pane.model->widgets()[i].id==id)return pane.preview->rect(i);throw std::runtime_error("missing widget");};
+        auto mouse=[&](Uint32 type,float x,float y){SDL_Event e{};e.type=type;if(type==SDL_EVENT_MOUSE_MOTION){e.motion.x=x;e.motion.y=y;}else{e.button.button=SDL_BUTTON_LEFT;e.button.x=x;e.button.y=y;}pane.event(ui,e);};
+        auto count=rect_for("count"),inc=rect_for("inc");
+        mouse(SDL_EVENT_MOUSE_BUTTON_DOWN,pane.left_w+count.x+8,count.y+8);
+        mouse(SDL_EVENT_MOUSE_MOTION,pane.left_w+inc.x+8,inc.y+2);
+        mouse(SDL_EVENT_MOUSE_BUTTON_UP,pane.left_w+inc.x+8,inc.y+2);
+        auto flat=flatten_project(parse_json(editor->kernel().state().at("source").asString()));
+        bool moved=false;for(const auto& w:flat["widgets"])if(w["id"].asString()=="count")moved=w["parent"].asString()=="buttons";
+        if(!moved)throw std::runtime_error("drag did not reorder/reparent widget");
+        editor->input("design",false,editor->kernel().revision());editor->input("paused",true,editor->kernel().revision());ui.refresh();
+        inc=rect_for("inc");
+        mouse(SDL_EVENT_MOUSE_BUTTON_DOWN,pane.left_w+inc.x+8,inc.y+8);mouse(SDL_EVENT_MOUSE_BUTTON_UP,pane.left_w+inc.x+8,inc.y+8);
+        if(!pane.debugger.pending()||pane.model->kernel().state().at("count").asInt()!=0)throw std::runtime_error("pause failed");
+        editor->activate("step");pane.commands(ui);
+        if(pane.model->kernel().state().at("count").asInt()!=1)throw std::runtime_error("step failed");
+        editor->input("source","{",editor->kernel().revision());pane.draw(ui);
+        if(pane.valid||!pane.preview)throw std::runtime_error("last valid preview was lost");
+        if(!SDL_RenderPresent(renderer))throw std::runtime_error(SDL_GetError());
+    }catch(const std::exception& e){std::cerr<<"Designer input: "<<e.what()<<'\n';rc=2;}
+    if(renderer)SDL_DestroyRenderer(renderer);if(surface)SDL_DestroySurface(surface);SDL_Quit();return rc;
+}
+#endif
+static int run_impl(App&,int,char**,const std::function<bool(App&)>&,const std::filesystem::path*);
 int run(App& app,int argc,char** argv){return run_until(app,argc,argv,{});}
-int run_until(App& app,int argc,char** argv,const std::function<bool(App&)>& host){
+int run_until(App& app,int argc,char** argv,const std::function<bool(App&)>& host){return run_impl(app,argc,argv,host,nullptr);}
+int run_designer(App& app,int argc,char** argv,const std::function<bool(App&)>& host,const std::filesystem::path& base){return run_impl(app,argc,argv,host,&base);}
+
+static int run_impl(App& app,int argc,char** argv,const std::function<bool(App&)>& host,const std::filesystem::path* designer_base){
     try{
         bool agent=false,list_backends=false,show_stats=false,no_vsync=false;Backend backend=Backend::Auto;unsigned frames=0;std::string screenshot_path;
         for(int i=1;i<argc;++i){std::string arg=argv[i];
@@ -568,24 +767,25 @@ int run_until(App& app,int argc,char** argv,const std::function<bool(App&)>& hos
         bool screenshot=!screenshot_path.empty();
         if(screenshot&&frames)throw std::invalid_argument("frame limit is for live rendering");
         if(screenshot&&backend!=Backend::Auto&&backend!=Backend::Software)throw std::invalid_argument("BMP screenshots use the software backend");
-        int width=1000,height=760;
+        int width=designer_base?1440:1000,height=designer_base?850:760;
         if(!SDL_Init(screenshot?0:SDL_INIT_VIDEO))throw std::runtime_error(SDL_GetError());
         SDL_Window* window=nullptr;SDL_Surface* surface=nullptr;SDL_Renderer* renderer=nullptr;int rc=0;bool vsync=false;
         try{
             if(screenshot){surface=SDL_CreateSurface(width,height,SDL_PIXELFORMAT_RGBA32);if(surface)renderer=SDL_CreateSoftwareRenderer(surface);}
             else {window=SDL_CreateWindow(app.title().c_str(),width,height,SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY);
-                if(window){renderer=create_renderer(window,backend);SDL_SetWindowMinimumSize(window,480,320);if(renderer){const bool set=SDL_SetRenderVSync(renderer,no_vsync?0:1);vsync=!no_vsync&&set;}}
+                if(window){renderer=create_renderer(window,backend);SDL_SetWindowMinimumSize(window,designer_base?980:480,designer_base?600:320);if(renderer){const bool set=SDL_SetRenderVSync(renderer,no_vsync?0:1);vsync=!no_vsync&&set;}}
             }
             if(!renderer)throw std::runtime_error(SDL_GetError());
             if(show_stats){auto info=renderer_info(renderer);std::cout<<"Renderer: "<<info.renderer<<" GPU: "<<info.gpu_driver<<" Custom shaders: "<<info.custom_shaders<<" VSync: "<<vsync<<std::endl;}
             if(!SDL_SetRenderLogicalPresentation(renderer,width,height,SDL_LOGICAL_PRESENTATION_LETTERBOX))throw std::runtime_error(SDL_GetError());
-            Canvas c(renderer);c.sync_pixel_scale(width,height);Window ui(app,window,width,height);ui.canvas=&c;
+            Canvas c(renderer);c.sync_pixel_scale(width,height);Window ui(app,window,designer_base?width*57/100:width,height);ui.canvas=&c;
+            std::unique_ptr<DesignerPane> designer;if(designer_base)designer=std::make_unique<DesignerPane>(app,window,c,width,height,*designer_base);
             std::unique_ptr<NativeAccessibility> accessibility;
             try{accessibility=attach_accessibility(window,[&](std::size_t id,AccessibleAction a,std::string_view value){return ui.accessible(id,a,value);});}
             catch(const std::exception& e){std::cerr<<"Accessibility bridge: "<<e.what()<<'\n';}
             if(show_stats)std::cout<<"Native accessibility: "<<(accessibility?"active":"unavailable")<<std::endl;
             std::vector<double> timings;
-            auto draw=[&]{auto start=SDL_GetPerformanceCounter();ui.draw(c);if(accessibility)accessibility->update(accessibility_snapshot(app,ui.scrolling,ui.focus,ui.width,ui.height));if(!SDL_RenderPresent(renderer))throw std::runtime_error(SDL_GetError());
+            auto draw=[&]{auto start=SDL_GetPerformanceCounter();if(designer)designer->draw(ui);else ui.draw(c);if(accessibility)accessibility->update(accessibility_snapshot(app,ui.scrolling,ui.focus,ui.width,ui.height));if(!SDL_RenderPresent(renderer))throw std::runtime_error(SDL_GetError());
                 if(show_stats&&frames)timings.push_back(1000.*(SDL_GetPerformanceCounter()-start)/SDL_GetPerformanceFrequency());
             };
             ui.advance(false);draw();
@@ -602,13 +802,14 @@ int run_until(App& app,int argc,char** argv,const std::function<bool(App&)>& hos
                         do{
                             if(e.type==SDL_EVENT_QUIT||e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED){if(host&&!ui.close_edit(true)){dirty=true;continue;}running=false;break;}
                             if(e.type==SDL_EVENT_WINDOW_RESIZED||e.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED||e.type==SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED){
-                                SDL_GetWindowSize(window,&ui.width,&ui.height);SDL_SetRenderLogicalPresentation(renderer,ui.width,ui.height,SDL_LOGICAL_PRESENTATION_LETTERBOX);c.sync_pixel_scale(ui.width,ui.height);ui.popup=none;ui.refresh();dirty=true;
+                                SDL_GetWindowSize(window,&width,&height);SDL_SetRenderLogicalPresentation(renderer,width,height,SDL_LOGICAL_PRESENTATION_LETTERBOX);c.sync_pixel_scale(width,height);if(designer)designer->resize(width,height);ui.width=designer?designer->left_w:width;ui.height=height;ui.popup=none;ui.refresh();dirty=true;
                             }
-                            SDL_ConvertEventToRenderCoordinates(renderer,&e);dirty=ui.event(e)||dirty||e.type==SDL_EVENT_WINDOW_EXPOSED||e.type==SDL_EVENT_USER;
+                            SDL_ConvertEventToRenderCoordinates(renderer,&e);dirty=(designer?designer->event(ui,e):ui.event(e))||dirty||e.type==SDL_EVENT_WINDOW_EXPOSED||e.type==SDL_EVENT_USER;
                         }while(SDL_PollEvent(&e));
                     }
+                    if(running&&designer){dirty=designer->commands(ui)||dirty;}
                     if(running&&host){auto revision=app.kernel().revision();if(host(app))running=false;if(revision!=app.kernel().revision()){ui.refresh();dirty=true;}}
-                    auto now=SDL_GetTicks();animating=ui.animate(animating?static_cast<float>(now-prev)/1000.f:0.001f);prev=now;
+                    auto now=SDL_GetTicks();float dt=animating?static_cast<float>(now-prev)/1000.f:0.001f;animating=ui.animate(dt);if(designer)animating=designer->animate(dt)||animating;prev=now;
                     if(running&&(dirty||animating||frames)){
                         const auto before=SDL_GetTicks();draw();if(frames&&++presented>=frames)running=false;
                         if(vsync&&animating){const auto spent=SDL_GetTicks()-before;if(spent<static_cast<Uint64>(interval/2))SDL_Delay(static_cast<Uint32>(std::max(1,interval/2-static_cast<int>(spent))));}
