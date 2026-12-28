@@ -3,6 +3,8 @@
 #include "brow/scroll.hpp"
 #include "brow/renderer.hpp"
 #include "brow/text_edit.hpp"
+#include "brow/native_accessibility.hpp"
+#include <charconv>
 #include <fstream>
 #include "brow/ui.hpp"
 #include "brow/protocol.hpp"
@@ -253,6 +255,31 @@ struct Window {
         }
         c.clip({16,height-33.f,width-32.f,31});c.text(16,height-30.f,error.empty()?"Revision "+std::to_string(app.kernel().revision()):error,13,error.empty()?muted:color(t().danger));c.reset_clip();
     }
+    bool accessible(std::size_t id,AccessibleAction action,std::string_view argument){
+        if(id==0||!enabled(id-1))return false;
+        auto i=id-1;const auto& w=widget(i);
+        if(!close_edit(true))return false;
+        focus=i;ensure_visible(i);
+        switch(action){
+        case AccessibleAction::Focus:break;
+        case AccessibleAction::Activate:
+            if(numeric(w.kind))change_number(i,1);
+            else if(segmented(w.kind))choose(i,1);
+            else activate(i,rect(i).x+rect(i).w/2);
+            break;
+        case AccessibleAction::Increment:case AccessibleAction::Decrement:
+            if(!numeric(w.kind))return false;
+            change_number(i,action==AccessibleAction::Increment?1:-1);break;
+        case AccessibleAction::SetValue:
+            if(w.kind==WidgetKind::Button)return false;
+            if(numeric(w.kind)){int n=0;auto p=std::from_chars(argument.data(),argument.data()+argument.size(),n);if(p.ec!=std::errc{}||p.ptr!=argument.data()+argument.size())return false;set(i,n);}
+            else if(w.kind==WidgetKind::Checkbox||w.kind==WidgetKind::Toggle){if(argument!="true"&&argument!="false")return false;set(i,argument=="true");}
+            else set(i,std::string(argument));
+            break;
+        }
+        SDL_Event wake{};wake.type=SDL_EVENT_USER;SDL_PushEvent(&wake);
+        return error.empty();
+    }
     bool event(SDL_Event& e){
         if(e.type==SDL_EVENT_MOUSE_MOTION){mx=e.motion.x;my=e.motion.y;if(pressed!=none&&widget(pressed).kind==WidgetKind::Slider&&enabled(pressed))slider(pressed,mx);return true;}
         if(e.type==SDL_EVENT_MOUSE_WHEEL){mx=e.wheel.mouse_x;my=e.wheel.mouse_y;const float wy=e.wheel.direction==SDL_MOUSEWHEEL_FLIPPED?-e.wheel.y:e.wheel.y;if(popup!=none){auto n=widget(popup).options.size();auto max=n>8?n-8:0;auto offset=static_cast<long long>(popup_first)-(wy>0?1:-1);popup_first=static_cast<std::size_t>(std::clamp(offset,0ll,static_cast<long long>(max)));}else scrolling.wheel(mx,my,-wy*48.f);return true;}
@@ -434,28 +461,34 @@ int run(App& app,int argc,char** argv){
             if(!renderer)throw std::runtime_error(SDL_GetError());
             if(show_stats){auto info=renderer_info(renderer);std::cout<<"Renderer: "<<info.renderer<<" GPU: "<<info.gpu_driver<<" Custom shaders: "<<info.custom_shaders<<std::endl;}
             if(!SDL_SetRenderLogicalPresentation(renderer,width,height,SDL_LOGICAL_PRESENTATION_LETTERBOX))throw std::runtime_error(SDL_GetError());
-            Canvas c(renderer);c.sync_pixel_scale(width,height);Window ui(app,window,width,height);ui.advance(false);ui.draw(c);SDL_RenderPresent(renderer);
+            Canvas c(renderer);c.sync_pixel_scale(width,height);Window ui(app,window,width,height);
+            std::unique_ptr<NativeAccessibility> accessibility;
+            try{accessibility=attach_accessibility(window,[&](std::size_t id,AccessibleAction a,std::string_view value){return ui.accessible(id,a,value);});}
+            catch(const std::exception& e){std::cerr<<"Accessibility bridge: "<<e.what()<<'\n';}
+            if(show_stats)std::cout<<"Native accessibility: "<<(accessibility?"active":"unavailable")<<std::endl;
+            auto draw=[&]{ui.draw(c);if(accessibility)accessibility->update(accessibility_snapshot(app,ui.scrolling,ui.focus,ui.width,ui.height));SDL_RenderPresent(renderer);};
+            ui.advance(false);draw();
             if(screenshot){if(!SDL_SaveBMP(surface,screenshot_path.c_str()))throw std::runtime_error(SDL_GetError());}
             else{
                 bool running=frames!=1,animating=false;unsigned presented=1;auto prev=SDL_GetTicks();
                 while(running){
-                    SDL_Event e;bool dirty=false;
+                    SDL_Event e;bool dirty=false;if(accessibility)accessibility->poll();
                     const auto* mode=animating?SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)):nullptr;
                     const int interval=mode&&mode->refresh_rate>0?std::clamp(static_cast<int>(1000.f/mode->refresh_rate),1,16):8;
                     // VSync paces present itself; sleeping a whole frame first would
                     // often miss the next refresh. Non-VSync renderers use a timer.
-                    if(frames?SDL_PollEvent(&e):(animating?(vsync?SDL_PollEvent(&e):SDL_WaitEventTimeout(&e,interval)):SDL_WaitEvent(&e))){
+                    if(frames?SDL_PollEvent(&e):(animating?(vsync?SDL_PollEvent(&e):SDL_WaitEventTimeout(&e,interval)):(accessibility&&accessibility->needs_poll()?SDL_WaitEventTimeout(&e,30):SDL_WaitEvent(&e)))){
                         do{
                             if(e.type==SDL_EVENT_QUIT||e.type==SDL_EVENT_WINDOW_CLOSE_REQUESTED){running=false;break;}
                             if(e.type==SDL_EVENT_WINDOW_RESIZED||e.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED){
                                 SDL_GetWindowSize(window,&ui.width,&ui.height);SDL_SetRenderLogicalPresentation(renderer,ui.width,ui.height,SDL_LOGICAL_PRESENTATION_LETTERBOX);c.sync_pixel_scale(ui.width,ui.height);ui.popup=none;ui.refresh();dirty=true;
                             }
-                            SDL_ConvertEventToRenderCoordinates(renderer,&e);dirty=ui.event(e)||dirty||e.type==SDL_EVENT_WINDOW_EXPOSED;
+                            SDL_ConvertEventToRenderCoordinates(renderer,&e);dirty=ui.event(e)||dirty||e.type==SDL_EVENT_WINDOW_EXPOSED||e.type==SDL_EVENT_USER;
                         }while(SDL_PollEvent(&e));
                     }
                     auto now=SDL_GetTicks();animating=ui.animate(animating?static_cast<float>(now-prev)/1000.f:0.001f);prev=now;
                     if(running&&(dirty||animating||frames)){
-                        const auto before=SDL_GetTicks();ui.draw(c);SDL_RenderPresent(renderer);if(frames&&++presented>=frames)running=false;
+                        const auto before=SDL_GetTicks();draw();if(frames&&++presented>=frames)running=false;
                         if(vsync&&animating){const auto spent=SDL_GetTicks()-before;if(spent<static_cast<Uint64>(interval/2))SDL_Delay(static_cast<Uint32>(std::max(1,interval/2-static_cast<int>(spent))));}
                     }
                 }

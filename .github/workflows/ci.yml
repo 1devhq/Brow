@@ -6,7 +6,7 @@ jobs:
     container: archlinux:base
     steps:
       - name: Install build dependencies
-        run: pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf jsoncpp sdl3 freetype2 fontconfig harfbuzz fribidi libutf8proc ttf-dejavu python
+        run: pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf jsoncpp sdl3 freetype2 fontconfig harfbuzz fribidi libutf8proc at-spi2-core glib2 ttf-dejavu python
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
@@ -19,6 +19,14 @@ jobs:
           glslangValidator -V examples/shaders/recolor.frag -o build/recolor.spv
           xvfb-run -a ./build/brow-gpu-tests build/recolor.spv
           xvfb-run -a ./build/brow-gallery --backend vulkan --frames 2 --render-stats
+      - name: Native Linux AT-SPI registry and action
+        run: |
+          dbus-run-session -- xvfb-run -a sh -c '
+            ./build/brow-gallery --backend software --render-stats > build/atspi.log 2>&1 &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true; cat build/atspi.log" EXIT
+            ./build/brow-atspi-probe
+          '
   windows:
     runs-on: windows-latest
     steps:
@@ -37,3 +45,13 @@ jobs:
             build/brow-test.bmp
             build/brow-gallery.bmp
             build/brow-counter.bmp
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native dependencies
+        run: brew install sdl3 freetype fontconfig jsoncpp harfbuzz fribidi utf8proc ninja
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
